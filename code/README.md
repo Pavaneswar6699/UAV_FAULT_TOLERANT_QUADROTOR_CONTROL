@@ -186,3 +186,14 @@ trajectory as setpoints (they ignore the MPC's acceleration feed-forward and wou
   If you measure it on the bench, pass `--set ftc.tauMotor=...`.
 - Check the spin rate in the logs: the gyro saturates at 2000 deg/s (~35 rad/s); the simulation
   predicts ~24 rad/s.
+
+## Future work
+
+- **Emergency thrust reserve.** The firmware caps each motor at THRUST_MAX (0.12 N) so thrust stays
+  consistent as the battery drains; on a full battery the motors can give more (about 0.15 N, to be
+  measured). Unlocking that reserve once the fault is reported would restore enough lift to hold
+  height at 50% RPM (Python model: 1.08-1.19x weight). It needs a firmware change below the app and a
+  measured motor maximum. Continuing the mission then also needs motors fast enough to hold position
+  while spinning (with 0.145 s motors the drone held height but wobbled into a hard landing).
+- **Tilted spin axis** (Mueller & D'Andrea's relaxed hover): about 4% more lift, only if the drone
+  spins faster than about 11 rad/s. Worth it only if the real spin rate turns out that high.
