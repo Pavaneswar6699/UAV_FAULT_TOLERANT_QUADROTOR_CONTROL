@@ -13,7 +13,9 @@ typedef struct {
 
 typedef struct {
   float kpXY, kdXY, kpZ, kdZ, tiltMax;  /* tiltMax in rad */
-  float kAtt, kYaw, kRate, lpfHz, dt, leadTime;
+  float kAtt, kYaw, kRate, lpfHz, dt, leadTime, leadScale;  /* spin lag = leadScale * tauMotor + leadTime */
+  float kAttFault, kRateFault;  /* gentler attitude/rate gains once the fault is reported */
+  float leadGainMax;   /* cap on the spin-compensation torque boost hypot(1, r * lag); 1 = phase only */
 } ftcGains_t;
 
 typedef struct {

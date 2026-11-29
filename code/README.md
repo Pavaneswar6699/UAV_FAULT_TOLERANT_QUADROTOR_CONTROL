@@ -32,18 +32,61 @@ python scripts/run_sim.py --mass 0.029        # use your measured mass (kg)
 python -m unittest discover -s tests -v       # tests
 ```
 
-Expected (31 g with markers): `baseline` lands, `pid` tips to ~70° and crashes, `ftc` stays
-within ~5° tilt while spinning ~24 rad/s and lands upright.
+Expected (32 g): `baseline` lands, `pid` flips, `ftc` stays within ~3° tilt while spinning
+~25 rad/s and lands upright at ~0.65 m/s.
 
-**Margin warning:** with stock motors (0.12 N each), after the fault the drone can only just
-hold its weight. At 31 g it sinks slowly (touchdown ~0.52 m/s); at 29 g ~0.15 m/s. Keep the
-markers and mount as light as possible and weigh the drone.
+**Margin warning:** with stock motors (0.12 N each), after the fault the drone has at most 0.30 N,
+less than the weight of a 32 g drone (0.31 N), so it sinks whatever the controller does; the
+controller keeps it level on the way down. Every gram counts: at 43 g (large markers on a plate)
+it falls at ~1.75 m/s. Use flat retroreflective tape dots as markers and weigh the drone.
 
 **Mass must match in two places.** After weighing (markers on), set `QuadParams.mass` in
 `ftqc/params.py` (kg) and `CONFIG_MODIFIED_CF_MASS` in `firmware/app_ftc/app-config` (milligrams),
-then rebuild the firmware. `tests/test_firmware_config.py` fails if they disagree. With the
-firmware's default 29 g on a 31 g drone, the simulation shows it flying ~5 cm low and touching
-down after the fault at ~0.74 m/s instead of ~0.52 m/s.
+then rebuild the firmware. `tests/test_firmware_config.py` fails if they disagree. You can check
+the value on the drone (`ftc.mass` in cfclient) or override it per flight with `--mass`.
+
+`tests/test_c_matches_python.py` (needs gcc) checks that the C controller that flies computes the
+same motor forces as the Python one the simulations use.
+
+### CrazySim: rehearse the exact flight code on the real firmware
+
+CrazySim (set up with `sim/LINUX_SETUP.md`) runs the Crazyflie firmware with *this* controller app,
+and `hw_fly_mission.py --sim` flies it with the same MPC, mission, fault logic and safety checks as
+the real flight. One-time build of the app into CrazySim (after applying `sim/crazysim/*.patch`):
+
+```bash
+cd ~/CrazySim/crazyflie-firmware && mkdir -p sitl_make/build_ftc && cd sitl_make/build_ftc
+cmake -DOOT_CONTROLLER=ftc .. && make -j8 cf2      # rerun make after changing firmware/app_ftc
+```
+Each run: terminal 1 starts the simulator, terminal 2 flies; restart the simulator before every run.
+```bash
+# terminal 1 (model cf2x_L250 = Crazyflie 2.1 with legacy propellers)
+cd ~/CrazySim/crazyflie-firmware
+CF2_BUILD=build_ftc bash tools/crazyflie-simulation/simulator_files/mujoco/launch/sitl_singleagent.sh -m cf2x_L250 -x 0 -y 0 --yaw-drag 2e-5
+# terminal 2 (from code/, with ~/cfenv active)
+python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc --no-fault   # healthy mission
+python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc              # fault on M1 at waypoint 2
+python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller pid              # stock PID, same fault
+```
+Results (2026-11-29, `cf2x_L250`, motor time constant 0.145 s):
+
+| Run | Ours | Stock PID |
+|---|---|---|
+| healthy mission | finishes, max tilt 8.5° | finishes, max tilt 3.5° |
+| **50% RPM fault** (`--fault-rpm 0.5`, the brief) | **lands upright: tilt 12-13°, 0.67-0.70 m/s** | crashes at 2.4 m/s |
+| 70% RPM fault (`--fault-rpm 0.7`) | **gentle landing: tilt 11°, 0.15 m/s** (4.7 s descent) | crashes at 1.4 m/s |
+| 50% fault, told 0.1 s late | crashes at 2.2 m/s (0.3 s late: flips) | |
+
+At 50% RPM a 32 g drone has less thrust than weight, so it sinks however it is controlled; at 70%
+it can hold itself and the mission's slow descent (0.15 m/s) is followed. `--fault-settle` and
+`--fault-land-speed` change the hold and descent after the fault.
+
+Gains: `kAtt 4`, `kRate 20` in healthy flight; `kAttFault 3`, `kRateFault 15` once the fault is
+reported (the firmer gains let a wobble grow during a long spinning descent); spin lead
+`leadScale 0.35`, `leadTime 0.05`. Tuned in CrazySim and checked in the Python model for motor time
+constants 0.03-0.145 s and spin rates 8-25 rad/s (all cases land), because the real drone's motor
+time constant is not measured yet. The earlier gains (`kAtt 8`, `kRate 25`) flip the drone in
+healthy flight if its motors are as slow as CrazySim's.
 
 C core test (needs gcc):
 ```bash
@@ -81,9 +124,12 @@ cfloader flash C:\Users\Public\cf2_ftc.bin stm32-fw -w radio://0/80/2M/E7E7E7E7E
 If your drone is a plain Crazyflie 2.1 with the original propellers (not 2.1+), add
 `CONFIG_CRAZYFLIE_LEGACY_PROPELLERS=y` to `app-config` before building. cfclient shows the model.
 
-Parameters (group `ftc`, editable from cfclient or Python): `faultMotor` (fault notification,
-0..4), `faultCap` (0.25), `injMotor`/`injCap` (test-only emulated limit), gains `kpXY kdXY kpZ kdZ
-kAtt kRate leadTime`. Logs: `ftc.f1..f4`, `ftc.thrust`, `ftc.mode`.
+Parameters (group `ftc`, editable from cfclient or with `hw_fly_mission.py --set ftc.NAME=VALUE`):
+`controllerId` (read-only: the value for `stabilizer.controller`, 6 in 2026.08), `faultMotor` (fault
+notification, 0..4), `faultCap` (0.25), `injMotor`/`injCap` (test-only emulated limit), gains
+`kpXY kdXY kpZ kdZ kAtt kRate kAttFault kRateFault leadTime leadScale leadGainMax`, drone constants `mass armLen kTorque
+ixx iyy izz tauMotor` and `fMax` (read-only on the drone: it must stay THRUST_MAX). Drone constants
+are read while the motors are off. Logs: `ftc.f1..f4`, `ftc.thrust`, `ftc.mode`.
 
 ## 3. Bench calibration of the 50% RPM limit (props on, drone clamped down)
 
@@ -103,18 +149,33 @@ adjust `ftc.injCap` until the tachometer shows 50% of max RPM on that motor.
 3. Healthy baseline with the stock controller (no custom firmware needed):
    `python scripts/hw_fly_mission.py --controller pid --no-fault --mocap-type optitrack --mocap-host <PC IP>`
 4. Our controller, healthy: `python scripts/hw_fly_mission.py --controller ftc --no-fault ...`
-5. Fault test, **tethered and low first**:
-   `python scripts/hw_fly_mission.py --controller ftc --fault-motor 1 --fault-waypoint 2 ...`
-6. Demo day if the evaluator applies the limit: add `--fault-key --no-inject` and press `f` when told.
+5. Fault tests, **tethered and low first** (`--alt 0.3` lowers the mission). Start mild, then the brief:
+   `python scripts/hw_fly_mission.py --controller ftc --fault-rpm 0.7 ...` (70% RPM, should land gently)
+   `python scripts/hw_fly_mission.py --controller ftc --fault-rpm 0.5 ...` (50% RPM, the brief)
+   If the bench calibration gives a different thrust cap for 50% RPM, pass it with `--inj-cap`.
+6. Demo day: press `f` (or let the waypoint trigger it): the script applies the limit **and**
+   notifies the controller in the same step. Avoid `--fault-key --no-inject` (the evaluator applies
+   the limit and you press `f` when told) unless their system notifies at the same instant: in
+   CrazySim a notification only 0.1 s late turns the safe landing into a 2.2 m/s crash.
 
 Keys: `f` = trigger the fault, `q` or Ctrl+C = **kill motors**. Logs: `logs/flight_*.csv`,
 plot with `python scripts/plot_log.py logs/flight_....csv`.
+
+Safety built into the script: it does not take off until mocap frames of the rigid body arrive
+(5 s timeout); if they stop for 0.3 s mid-flight the drone lands where it is, after 2 s the motors
+are cut; motors are cut if the tilt passes 70° or if the drone has not taken off when it should
+(e.g. not armed). The mocap reader runs in its own process, because the motioncapture library
+blocks the whole Python interpreter while it waits for data. The stock controllers get the mission
+trajectory as setpoints (they ignore the MPC's acceleration feed-forward and would not take off).
 
 ## Before the first real flight
 
 - The flight scripts and firmware app are written against the current Bitcraze firmware and
   cflib, but have not been flown yet. Fly the healthy `ftc` mission before any fault test.
-- Gains in `ftqc/params.py` and the firmware defaults are the simulation-tuned values. Tune on
-  the real drone through the `ftc.*` parameters (start with `kRate`, `kAtt`, then `leadTime`).
+- Gains in `ftqc/params.py` and the firmware defaults are the CrazySim-tuned values (see above).
+  Tune on the real drone with `--set ftc.kRate=... --set ftc.kAtt=...`, no reflashing needed.
+- `ftc.tauMotor` defaults to 0.03 s; the real value is unknown (CrazySim's model says 0.145 s).
+  Measure it on the bench if possible (step a motor, read the RPM rise time) and pass
+  `--set ftc.tauMotor=...`; it sets the INDI motor model and the spin lead.
 - Check the spin rate in the logs: the gyro saturates at 2000 deg/s (~35 rad/s); the simulation
   predicts ~24 rad/s.

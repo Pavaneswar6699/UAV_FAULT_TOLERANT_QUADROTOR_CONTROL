@@ -1,38 +1,67 @@
 /* Crazyflie out-of-tree controller: glue between the firmware and ftc_core.
- * Select it in flight with the parameter stabilizer.controller = 6 (ControllerTypeOot).
+ * Select it with stabilizer.controller = ftc.controllerId (6 in firmware 2026.08, 5 in CrazySim).
+ * Builds for the real drone (app layer) and for CrazySim (CONFIG_PLATFORM_SITL, see sim/crazysim/).
  *
  * Parameters (group "ftc"):
+ *   controllerId (read-only) value of stabilizer.controller that selects this controller
  *   faultMotor  0 = healthy, 1..4 = the controller is told this motor is weak (fault notification)
  *   faultCap    thrust fraction left on the weak motor (0.25 for 50% RPM, since thrust ~ RPM^2)
  *   injMotor    TEST ONLY: emulate the external 50% limit on this motor (0 = off)
  *   injCap      TEST ONLY: thrust fraction allowed on injMotor (calibrate so the tachometer reads 50% RPM)
- *   gains: kpXY kdXY kpZ kdZ kAtt kRate leadTime
+ *   gains: kpXY kdXY kpZ kdZ kAtt kRate (healthy) kAttFault kRateFault (after the fault) leadTime leadScale
+ *   drone: mass armLen kTorque ixx iyy izz tauMotor fMax (fMax is read-only on the real drone: the
+ *          firmware turns normalized force into PWM with full scale THRUST_MAX, so it must stay THRUST_MAX)
+ *   The drone parameters are read when the controller (re)initialises, i.e. while the motors are off.
  * Logs (group "ftc"): f1..f4 [N], thrust [N], mode (0 healthy, 1 fault mode, 2 fault + yaw dropped)
  */
 #include <math.h>
 #include <string.h>
 
+/* Firmware headers first on the real drone: they pull in autoconf.h, which controller.h needs for
+ * ControllerTypeOot (CrazySim passes CONFIG_CONTROLLER_OOT on the compiler command line instead). */
+#ifndef CONFIG_PLATFORM_SITL
 #include "app.h"
 #include "FreeRTOS.h"
 #include "task.h"
-
+#include "platform_defaults.h"
 #define DEBUG_MODULE "FTC"
 #include "debug.h"
+#endif
 
 #include "controller.h"
 #include "log.h"
 #include "param.h"
-#include "platform_defaults.h"
 #include "stabilizer_types.h"
 
 #include "ftc_core.h"
 
+/* Drone constants: firmware values on the real drone (CF_MASS comes from CONFIG_MODIFIED_CF_MASS in
+ * app-config). CrazySim's firmware lacks some of them; the flight script sets the model's values there. */
+#ifndef CF_MASS
+#define CF_MASS 0.032f
+#endif
+#ifndef ARM_LENGTH
+#define ARM_LENGTH 0.046f
+#endif
+#ifndef THRUST_MAX
+#define THRUST_MAX 0.12f
+#endif
+#ifndef THRUST2TORQUE
+#define THRUST2TORQUE 0.007350862856566459f   /* legacy propellers */
+#endif
+
 static ftcState_t ftc;
 static ftcGains_t gains = {
   .kpXY = 4.0f, .kdXY = 3.0f, .kpZ = 6.0f, .kdZ = 4.0f, .tiltMax = 0.436f,
-  .kAtt = 8.0f, .kYaw = 2.0f, .kRate = 25.0f, .lpfHz = 30.0f, .dt = 0.002f, .leadTime = 0.035f,
+  .kAtt = 4.0f, .kYaw = 2.0f, .kRate = 20.0f, .lpfHz = 30.0f, .dt = 0.002f, .leadTime = 0.05f,
+  .leadScale = 0.35f, .leadGainMax = 1.0f, .kAttFault = 3.0f, .kRateFault = 15.0f,
+};
+static ftcPlant_t plant = {
+  .mass = CF_MASS, .arm = ARM_LENGTH, .fMax = THRUST_MAX, .kTorque = THRUST2TORQUE,
+  .J = {1.66e-5f, 1.66e-5f, 2.93e-5f}, .tauMotor = 0.03f,
 };
 
+static uint8_t controllerId = ControllerTypeOot;
 static uint8_t faultMotor = 0;
 static float faultCap = 0.25f;
 static uint8_t injMotor = 0;
@@ -42,18 +71,16 @@ static float logF[4];
 static float logThrust;
 static uint8_t logMode;
 
+#ifndef CONFIG_PLATFORM_SITL
 void appMain(void) {
-  DEBUG_PRINT("FTC app ready. Set stabilizer.controller=6 to use it.\n");
+  DEBUG_PRINT("FTC app ready. Set stabilizer.controller=%d to use it.\n", controllerId);
   while (1) {
     vTaskDelay(M2T(2000));
   }
 }
+#endif
 
 void controllerOutOfTreeInit(void) {
-  const ftcPlant_t plant = {
-    .mass = CF_MASS, .arm = ARM_LENGTH, .fMax = THRUST_MAX, .kTorque = THRUST2TORQUE,
-    .J = {1.66e-5f, 1.66e-5f, 2.93e-5f}, .tauMotor = 0.03f,
-  };
   ftcInit(&ftc, &plant, &gains);
 }
 
@@ -109,7 +136,7 @@ void controllerOutOfTree(control_t *control, const setpoint_t *setpoint, const s
   ftcStep(&ftc, &m, &sp, f);
 
   for (int i = 0; i < 4; i++) {
-    float n = f[i] / THRUST_MAX;
+    float n = f[i] / plant.fMax;
     if (injMotor >= 1 && injMotor <= 4 && i == injMotor - 1 && n > injCap) {
       n = injCap;  /* emulated external fault, for testing only */
     }
@@ -121,6 +148,7 @@ void controllerOutOfTree(control_t *control, const setpoint_t *setpoint, const s
 }
 
 PARAM_GROUP_START(ftc)
+PARAM_ADD(PARAM_UINT8 | PARAM_RONLY, controllerId, &controllerId)
 PARAM_ADD(PARAM_UINT8, faultMotor, &faultMotor)
 PARAM_ADD(PARAM_FLOAT, faultCap, &faultCap)
 PARAM_ADD(PARAM_UINT8, injMotor, &injMotor)
@@ -131,7 +159,23 @@ PARAM_ADD(PARAM_FLOAT, kpZ, &gains.kpZ)
 PARAM_ADD(PARAM_FLOAT, kdZ, &gains.kdZ)
 PARAM_ADD(PARAM_FLOAT, kAtt, &gains.kAtt)
 PARAM_ADD(PARAM_FLOAT, kRate, &gains.kRate)
+PARAM_ADD(PARAM_FLOAT, kAttFault, &gains.kAttFault)
+PARAM_ADD(PARAM_FLOAT, kRateFault, &gains.kRateFault)
 PARAM_ADD(PARAM_FLOAT, leadTime, &gains.leadTime)
+PARAM_ADD(PARAM_FLOAT, leadScale, &gains.leadScale)
+PARAM_ADD(PARAM_FLOAT, leadGainMax, &gains.leadGainMax)
+PARAM_ADD(PARAM_FLOAT, mass, &plant.mass)
+PARAM_ADD(PARAM_FLOAT, armLen, &plant.arm)
+PARAM_ADD(PARAM_FLOAT, kTorque, &plant.kTorque)
+PARAM_ADD(PARAM_FLOAT, ixx, &plant.J[0])
+PARAM_ADD(PARAM_FLOAT, iyy, &plant.J[1])
+PARAM_ADD(PARAM_FLOAT, izz, &plant.J[2])
+PARAM_ADD(PARAM_FLOAT, tauMotor, &plant.tauMotor)
+#ifdef CONFIG_PLATFORM_SITL
+PARAM_ADD(PARAM_FLOAT, fMax, &plant.fMax)
+#else
+PARAM_ADD(PARAM_FLOAT | PARAM_RONLY, fMax, &plant.fMax)
+#endif
 PARAM_GROUP_STOP(ftc)
 
 LOG_GROUP_START(ftc)

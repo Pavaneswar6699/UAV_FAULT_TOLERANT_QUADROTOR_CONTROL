@@ -76,7 +76,9 @@ class FTController:
         zd = t_vec / np.linalg.norm(t_vec)
         # 2. yaw-independent tilt error -> body-rate command
         e_b = R.T @ np.cross(zb, zd)
-        w_des = np.array([g.k_att * e_b[0], g.k_att * e_b[1],
+        k_att = g.k_att_fault if faulted else g.k_att
+        k_rate = g.k_rate_fault if faulted else g.k_rate
+        w_des = np.array([k_att * e_b[0], k_att * e_b[1],
                           0.0 if faulted else g.k_yaw * wrap(sp_yaw - yaw_of(R))])
         # 3. rate loop
         J = np.diag(p.inertia)
@@ -85,15 +87,18 @@ class FTController:
             dw_f = np.zeros(3) if self.w_f_prev is None else (w_f - self.w_f_prev) / g.dt
             self.w_f_prev = w_f
             tau_f = self.tau_lpf(self.B[1:] @ self.f_est)
-            nu = g.k_rate * (w_des - w_f)
+            nu = k_rate * (w_des - w_f)
             tau = tau_f + J * (nu - dw_f)          # INDI: increment on the filtered actual torque
         else:
             tau = J * (g.k_rate * (w_des - gyro)) + np.cross(gyro, J * gyro)
         if faulted:
             tau[2] = 0.0                            # no yaw torque wanted; the mixer drops yaw
-            # Spin compensation: the motors need ~tau_motor to respond, and meanwhile the body
-            # turns by r * lead. Pre-rotate the roll/pitch torque so it lands where it is needed.
-            psi = -gyro[2] * g.lead_time
+            # Spin compensation: in the spinning body frame the wanted roll/pitch torque rotates at the
+            # spin rate r, and the motors deliver it late. Pre-rotate it by atan(r * lag) so it lands
+            # where it is needed. lag = lead_scale * tau_motor + lead_time was tuned in CrazySim and the
+            # Python model for motor time constants 0.03-0.145 s and spin rates 8-25 rad/s; INDI's own
+            # torque feedback absorbs the rest of the motor lag.
+            psi = -np.arctan(gyro[2] * (g.lead_scale * p.tau_motor + g.lead_time))
             c, s = np.cos(psi), np.sin(psi)
             tau[0], tau[1] = c * tau[0] - s * tau[1], s * tau[0] + c * tau[1]
         v = np.array([T, tau[0], tau[1], tau[2]])

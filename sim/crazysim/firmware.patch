@@ -1,15 +1,24 @@
 diff --git a/sitl_make/CMakeLists.txt b/sitl_make/CMakeLists.txt
-index 834317c6..dd1099b2 100644
+index 834317c6..f347e579 100644
 --- a/sitl_make/CMakeLists.txt
 +++ b/sitl_make/CMakeLists.txt
-@@ -246,6 +246,12 @@ add_executable(cf2 ${SRCS})
+@@ -246,6 +246,21 @@ add_executable(cf2 ${SRCS})
  
  target_link_libraries(cf2 ${CMAKE_THREAD_LIBS_INIT} m)
  
-+# Fault-tolerant INDI + WLS controller in the out-of-tree controller slot (stabilizer.controller = 5)
++# Our fault-tolerant controller in the out-of-tree controller slot (stabilizer.controller = 5).
++#   OOT_CONTROLLER=indiwls  INDI + WLS from firmware/ (default, build folder sitl_make/build)
++#   OOT_CONTROLLER=ftc      the flight app from code/firmware/app_ftc (use build folder sitl_make/build_ftc)
++set(OOT_CONTROLLER "indiwls" CACHE STRING "indiwls or ftc")
 +set(INDI_WLS_DIR "$ENV{HOME}/UAV_FAULT_TOLERANT_QUADROTOR_CONTROL/firmware" CACHE PATH "folder with indi_wls.c and controller_oot.c")
-+target_sources(cf2 PRIVATE ${INDI_WLS_DIR}/indi_wls.c ${INDI_WLS_DIR}/controller_oot.c)
-+target_include_directories(cf2 PRIVATE ${INDI_WLS_DIR})
++set(FTC_APP_DIR "$ENV{HOME}/UAV_FAULT_TOLERANT_QUADROTOR_CONTROL/code/firmware/app_ftc/src" CACHE PATH "folder with ftc_core.c and ftc_controller.c")
++if(OOT_CONTROLLER STREQUAL "ftc")
++  target_sources(cf2 PRIVATE ${FTC_APP_DIR}/ftc_core.c ${FTC_APP_DIR}/ftc_controller.c)
++  target_include_directories(cf2 PRIVATE ${FTC_APP_DIR})
++else()
++  target_sources(cf2 PRIVATE ${INDI_WLS_DIR}/indi_wls.c ${INDI_WLS_DIR}/controller_oot.c)
++  target_include_directories(cf2 PRIVATE ${INDI_WLS_DIR})
++endif()
 +target_compile_definitions(cf2 PUBLIC CONFIG_CONTROLLER_OOT)
 +
  target_compile_options(cf2 PUBLIC -DCONFIG_DECK_FORCE -DCONFIG_ESTIMATOR_KALMAN_ENABLE -DCONFIG_ESTIMATOR_UKF_ENABLE -DCRAZYFLIE_FW -DCONFIG_PLATFORM_SITL -DARCH_64)
