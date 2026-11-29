@@ -250,7 +250,8 @@ def main():
                     help="thrust fraction for the emulated limit if the bench calibration differs (default rpm^2)")
     ap.add_argument("--notify-delay", type=float, default=0.0)
     ap.add_argument("--alt", type=float, default=0.6, help="mission height [m]")
-    ap.add_argument("--fault-settle", type=float, default=1.0, help="hold after the fault before landing [s]")
+    ap.add_argument("--fault-settle", type=float, default=2.0,
+                    help="hold after the fault before the health check (continue or land) [s]")
     ap.add_argument("--fault-land-speed", type=float, default=0.15, help="descent speed after the fault [m/s]")
     ap.add_argument("--mass", type=float, default=None, help="flying mass [kg] (default: QuadParams, or the model)")
     ap.add_argument("--set", action="append", default=[], metavar="GROUP.NAME=VALUE",
@@ -340,7 +341,7 @@ def main():
                              "yaw", "gyro_z", "f1", "f2", "f3", "f4", "mode", "fault_injected", "fault_notified",
                              "mocap_age"])
             t0 = time.time()
-            injected = notified = False
+            injected = notified = decision_shown = False
             t_max = mission.t_end + 15.0
             print(f"flying {args.controller} ({'CrazySim ' + args.model if args.sim else 'real drone'}): "
                   "f = fault now, q = KILL")
@@ -390,6 +391,13 @@ def main():
                     lo, hi = acc_limits(p, args.fault_motor, fault_cap)
                     notified = True
 
+                mission.observe(t, pos, tilt)                 # after the fault: continue or land?
+                if mission.decision and not decision_shown:
+                    h = mission.health
+                    print(f"health check {'PASS' if h['ok'] else 'FAIL'} (height err {h['err_z']:.2f} m, "
+                          f"position err {h['err_xy']:.2f} m, tilt {h['tilt']:.0f} deg): "
+                          f"{'continuing the mission at reduced speed' if h['ok'] else 'landing where it is'}")
+                    decision_shown = True
                 ref, phase = mission.ref_traj(t, cfg.horizon, cfg.dt)
                 if args.controller == "ftc":
                     # MPC plan within the (post-fault) limits: next state + acceleration feed-forward
@@ -408,7 +416,9 @@ def main():
                                  s.get("ftc.mode", 0), int(injected), int(notified), f"{min(age, 99):.3f}"])
                 rows.append((t, pos[2], vel[2], tilt, s.get("gyro.z", 0)))
                 if phase in ("land", "fault_land", "abort_land") and pos[2] < LANDED_Z:
-                    outcome = {"land": "finished the mission and landed", "fault_land": "landed after the fault",
+                    outcome = {"land": ("finished the mission after the fault and landed" if mission.decision
+                                        else "finished the mission and landed"),
+                               "fault_land": "landed after the fault",
                                "abort_land": "landed after losing mocap"}[phase]
                     break
                 if t > t_max:

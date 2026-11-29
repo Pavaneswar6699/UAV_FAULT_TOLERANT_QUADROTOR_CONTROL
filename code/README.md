@@ -1,8 +1,10 @@
 # Team LUGER – Project 6: Fault-tolerant control on the Crazyflie 2.1
 
 One motor is limited to 50% RPM mid-mission (about 25% thrust). Our controller is told which
-motor, **drops yaw** (the weak motor's diagonal partner slows to match it, so the drone stays
-level while spinning) and **lands** under control. MPC (laptop) plans the path; INDI (drone)
+motor and **drops yaw** (the weak motor's diagonal partner slows to match it, so the drone stays
+level while spinning). It then holds position for 2 s and checks its health: if it holds height
+(10 cm), position (30 cm) and tilt (20°) it **continues** the remaining waypoints at half speed,
+otherwise it **lands** where it is (`ftqc/mission.py`; it lands at once if it sinks during the hold). MPC (laptop) plans the path; INDI (drone)
 controls the attitude.
 
 ```
@@ -72,14 +74,18 @@ Results (2026-11-29, `cf2x_L250`, motor time constant 0.145 s):
 
 | Run | Ours | Stock PID |
 |---|---|---|
-| healthy mission | finishes, max tilt 8.5° | finishes, max tilt 3.5° |
-| **50% RPM fault** (`--fault-rpm 0.5`, the brief) | **lands upright: tilt 12-13°, 0.67-0.70 m/s** | crashes at 2.4 m/s |
-| 70% RPM fault (`--fault-rpm 0.7`) | **gentle landing: tilt 11°, 0.15 m/s** (4.7 s descent) | crashes at 1.4 m/s |
+| healthy mission | finishes, max tilt 8° | finishes, max tilt 3.5° |
+| **50% RPM fault** (`--fault-rpm 0.5`, the brief) | health check fails (sinking) → **lands upright: tilt 12°, 0.68 m/s** | crashes at 2.5 m/s |
+| 70% RPM fault (`--fault-rpm 0.7`) | health check passes → **finishes the rectangle**, lands at 0.15 m/s | crashes at 1.4 m/s |
+| 50% fault, 28 g drone | holds height but drifts 0.5 m while spinning → check fails → lands at 0.37 m/s | |
 | 50% fault, told 0.1 s late | crashes at 2.2 m/s (0.3 s late: flips) | |
 
-At 50% RPM a 32 g drone has less thrust than weight, so it sinks however it is controlled; at 70%
-it can hold itself and the mission's slow descent (0.15 m/s) is followed. `--fault-settle` and
-`--fault-land-speed` change the hold and descent after the fault.
+At 50% RPM a 32 g drone has less thrust than weight (0.30 N vs 0.31 N), so it sinks however it is
+controlled. Lighter than about 30 g it can hold its height; whether it can then also hold position
+well enough to continue depends on how fast the real motors respond (yes in the Python model with
+0.03 s motors, not with CrazySim's identified 0.145 s). A tilted spin axis (Mueller & D'Andrea's
+relaxed hover) would add about 4% lift only if the drone spins faster than about 11 rad/s; not
+implemented. `--fault-settle` and `--fault-land-speed` change the hold and descent after the fault.
 
 Gains: `kAtt 4`, `kRate 20` in healthy flight; `kAttFault 3`, `kRateFault 15` once the fault is
 reported (the firmer gains let a wobble grow during a long spinning descent); spin lead
@@ -174,8 +180,9 @@ trajectory as setpoints (they ignore the MPC's acceleration feed-forward and wou
   cflib, but have not been flown yet. Fly the healthy `ftc` mission before any fault test.
 - Gains in `ftqc/params.py` and the firmware defaults are the CrazySim-tuned values (see above).
   Tune on the real drone with `--set ftc.kRate=... --set ftc.kAtt=...`, no reflashing needed.
-- `ftc.tauMotor` defaults to 0.03 s; the real value is unknown (CrazySim's model says 0.145 s).
-  Measure it on the bench if possible (step a motor, read the RPM rise time) and pass
-  `--set ftc.tauMotor=...`; it sets the INDI motor model and the spin lead.
+- `ftc.tauMotor` defaults to 0.145 s, the identified value for a 2.1 with legacy propellers.
+  Assuming slow motors is safe if the real ones are faster (Python model: lands for 0.03-0.145 s);
+  assuming 0.03 s flips the drone in healthy flight if they are as slow as identified (CrazySim).
+  If you measure it on the bench, pass `--set ftc.tauMotor=...`.
 - Check the spin rate in the logs: the gyro saturates at 2000 deg/s (~35 rad/s); the simulation
   predicts ~24 rad/s.

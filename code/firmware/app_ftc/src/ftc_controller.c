@@ -58,7 +58,9 @@ static ftcGains_t gains = {
 };
 static ftcPlant_t plant = {
   .mass = CF_MASS, .arm = ARM_LENGTH, .fMax = THRUST_MAX, .kTorque = THRUST2TORQUE,
-  .J = {1.66e-5f, 1.66e-5f, 2.93e-5f}, .tauMotor = 0.03f,
+  /* tauMotor: identified value for a 2.1 with legacy propellers (CrazySim cf2x_L250). Assuming slow motors
+   * is safe if they are faster; assuming fast motors flips the drone if they are slow (CrazySim, 2026-11-29). */
+  .J = {1.66e-5f, 1.66e-5f, 2.93e-5f}, .tauMotor = 0.145f,
 };
 
 static uint8_t controllerId = ControllerTypeOot;

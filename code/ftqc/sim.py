@@ -95,6 +95,7 @@ def simulate(mode="ftc", fault_motor=1, fault_waypoint=2, notify_delay=0.0,
             mission.notify_fault(tm, sim.pos)
             lo, hi = acc_limits(p, fault_motor, 0.25)
         if i % n_mpc == 0:
+            mission.observe(tm, sim.pos, sim.tilt_deg())        # health check after the fault
             ref, phase = mission.ref_traj(tm, mpc_cfg.horizon, mpc_cfg.dt)
             ref_now = ref[0]
             acc, p1, v1 = mpc.solve(sim.pos, sim.vel, ref, lo, hi)
@@ -116,6 +117,7 @@ def simulate(mode="ftc", fault_motor=1, fault_waypoint=2, notify_delay=0.0,
             summary.update(result="landed" if ok else "crashed", t_end=t,
                            touchdown_speed=float(-sim.vel[2]), touchdown_tilt=float(sim.tilt_deg()))
             break
+    summary.update(decision=mission.decision, health=mission.health)
     summary.update(t_fault=t_fault, max_tilt_after_fault=float(max_tilt_after),
                    max_yaw_rate=float(np.max(np.abs(log["yaw_rate"]))) if log["yaw_rate"] else 0.0,
                    final_pos=[float(v) for v in sim.pos])

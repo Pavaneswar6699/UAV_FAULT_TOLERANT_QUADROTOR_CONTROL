@@ -6,6 +6,13 @@
     "t_end": 6.758,
     "touchdown_speed": 0.9541276238376273,
     "touchdown_tilt": 7.542495734638443,
+    "decision": "land",
+    "health": {
+      "ok": false,
+      "err_xy": 0.1633735555204171,
+      "err_z": 0.12346021209024793,
+      "tilt": 28.939001849333263
+    },
     "t_fault": 5.833333333333334,
     "max_tilt_after_fault": 29.76430166426788,
     "max_yaw_rate": 22.678709360477654,
