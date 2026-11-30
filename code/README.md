@@ -197,3 +197,12 @@ trajectory as setpoints (they ignore the MPC's acceleration feed-forward and wou
   while spinning (with 0.145 s motors the drone held height but wobbled into a hard landing).
 - **Tilted spin axis** (Mueller & D'Andrea's relaxed hover): about 4% more lift, only if the drone
   spins faster than about 11 rad/s. Worth it only if the real spin rate turns out that high.
+- **Learned residual controller (RL).** Keep the MPC + INDI controller and train a small network
+  (about 2x64) with PPO that adds a bounded correction to its commands, so a bad policy cannot do
+  much harm and the gain over the baseline is easy to measure. Steps: wrap `ftqc/sim.py` as a
+  vectorised Gymnasium environment with the fault injected mid-flight; randomise mass, motor lag
+  (0.03-0.145 s), maximum thrust, fault time and sensor noise every episode; check the policy in
+  CrazySim without retraining; export it to C as a firmware app with a C-vs-Python test; fly it
+  tethered with the correction scaled down at first. Use the real flight logs to check the
+  simulator before training. The post-fault thrust margin is tiny, so the gap between simulation
+  and the real drone is the main risk.
