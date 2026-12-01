@@ -81,7 +81,13 @@ class KeyReader:
             termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old)
 
 
-def _mocap_worker(mocap_type, host, body, shared, err):
+def y_up_to_z_up(p, q):
+    """Motive can stream VRPN with Y up (its own convention); the Crazyflie needs Z up.
+    Change of axes (x, y, z) -> (x, -z, y), applied to the position and the quaternion's vector part."""
+    return (p[0], -p[2], p[1]), (q[0], -q[2], q[1], q[3])
+
+
+def _mocap_worker(mocap_type, host, body, shared, err, y_up=False):
     """Runs in its own process: the motioncapture library blocks the whole Python interpreter while it
     connects or waits for a frame, which would freeze the flight loop (and the kill key) in a thread."""
     try:
@@ -92,11 +98,13 @@ def _mocap_worker(mocap_type, host, body, shared, err):
             obj = mc.rigidBodies.get(body)
             if obj is None:
                 continue
-            p, q = obj.position, obj.rotation
+            p, q = obj.position, (obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w)
             if not np.all(np.isfinite(p)):
                 continue
+            if y_up:
+                p, q = y_up_to_z_up(p, q)
             with shared.get_lock():
-                shared[1:9] = [time.time(), p[0], p[1], p[2], q.x, q.y, q.z, q.w]
+                shared[1:9] = [time.time(), p[0], p[1], p[2], q[0], q[1], q[2], q[3]]
                 shared[0] += 1
     except Exception as e:  # noqa: BLE001  reported to the main process, which lands or aborts
         err.value = str(e).encode()[:255]
@@ -106,12 +114,13 @@ class MocapBridge:
     """Reads the rigid-body pose from the lab motion-capture system (in a separate process) and
     forwards every new frame to the Crazyflie as an external pose."""
 
-    def __init__(self, cf, mocap_type, host, body, worker=_mocap_worker):
+    def __init__(self, cf, mocap_type, host, body, worker=_mocap_worker, y_up=False):
         ctx = multiprocessing.get_context("spawn")
         self.cf = cf
         self.shared = ctx.Array("d", 9)        # [frame count, time, x, y, z, qx, qy, qz, qw]
         self.err = ctx.Array("c", 256)
-        self.proc = ctx.Process(target=worker, args=(mocap_type, host, body, self.shared, self.err), daemon=True)
+        self.proc = ctx.Process(target=worker, args=(mocap_type, host, body, self.shared, self.err, y_up),
+                                daemon=True)
         self.sender = threading.Thread(target=self._forward, daemon=True)
         self.running = True
         self.last_pos = None
@@ -235,7 +244,10 @@ def main():
     ap.add_argument("--uri", default=None, help="default: radio://0/80/2M/E7E7E7E7E7, or CrazySim with --sim")
     ap.add_argument("--sim", action="store_true", help="fly in CrazySim: no mocap, the model's constants")
     ap.add_argument("--model", choices=list(SIM_MODELS), default="cf2x_L250", help="CrazySim model (--sim only)")
-    ap.add_argument("--mocap-type", default="optitrack", help="optitrack, vicon, qualisys, ...")
+    ap.add_argument("--mocap-type", default="optitrack", help="optitrack (NatNet), vrpn, vicon, qualisys, ...")
+    ap.add_argument("--mocap-y-up", action="store_true",
+                    help="the mocap streams with Y up (Motive VRPN often does): convert to Z up. "
+                         "Run scripts/mocap_check.py first to find out")
     ap.add_argument("--mocap-host", default=None, help="IP of the mocap PC (required unless --sim)")
     ap.add_argument("--body", default="cf", help="rigid-body name in the mocap software")
     ap.add_argument("--controller", choices=["ftc", *STOCK_CONTROLLER_ID], default="ftc")
@@ -290,7 +302,7 @@ def main():
         cf = scf.cf
         try:
             if not args.sim:
-                bridge = MocapBridge(cf, args.mocap_type, args.mocap_host, args.body)
+                bridge = MocapBridge(cf, args.mocap_type, args.mocap_host, args.body, y_up=args.mocap_y_up)
                 bridge.start()
                 if not bridge.wait_first_frame(5.0):
                     why = bridge.error or f"no frames with rigid body '{args.body}' from {args.mocap_host}"

@@ -152,14 +152,21 @@ adjust `ftc.injCap` until the tachometer shows 50% of max RPM on that motor.
 1. In the mocap software, create a rigid body named `cf` from 3–4 markers in an **uneven**
    pattern, with x pointing to the drone's front.
 2. `python -m pip install -r requirements.txt`
-3. Healthy baseline with the stock controller (no custom firmware needed):
-   `python scripts/hw_fly_mission.py --controller pid --no-fault --mocap-type optitrack --mocap-host <PC IP>`
-4. Our controller, healthy: `python scripts/hw_fly_mission.py --controller ftc --no-fault ...`
-5. Fault tests, **tethered and low first** (`--alt 0.3` lowers the mission). Start mild, then the brief:
+3. Pick how the pose reaches the laptop. **VRPN** (Motive: Settings → Streaming → VRPN, enable,
+   port 3883; the rigid-body name is the tracker name) works on any Ubuntu with no ROS: the
+   `motioncapture` library speaks VRPN directly, use `--mocap-type vrpn`. NatNet is
+   `--mocap-type optitrack`. Check the stream by hand before flying:
+   `python scripts/mocap_check.py --mocap-type vrpn --mocap-host <PC IP>`
+   Lifting the drone must raise z, and level must read body up ≈ (0, 0, 1). If y rises instead,
+   the stream is Y up: add `--mocap-y-up` to the check and to every flight command.
+4. Healthy baseline with the stock controller (no custom firmware needed):
+   `python scripts/hw_fly_mission.py --controller pid --no-fault --mocap-type vrpn --mocap-host <PC IP>`
+5. Our controller, healthy: `python scripts/hw_fly_mission.py --controller ftc --no-fault ...`
+6. Fault tests, **tethered and low first** (`--alt 0.3` lowers the mission). Start mild, then the brief:
    `python scripts/hw_fly_mission.py --controller ftc --fault-rpm 0.7 ...` (70% RPM, should land gently)
    `python scripts/hw_fly_mission.py --controller ftc --fault-rpm 0.5 ...` (50% RPM, the brief)
    If the bench calibration gives a different thrust cap for 50% RPM, pass it with `--inj-cap`.
-6. Demo day: press `f` (or let the waypoint trigger it): the script applies the limit **and**
+7. Demo day: press `f` (or let the waypoint trigger it): the script applies the limit **and**
    notifies the controller in the same step. Avoid `--fault-key --no-inject` (the evaluator applies
    the limit and you press `f` when told) unless their system notifies at the same instant: in
    CrazySim a notification only 0.1 s late turns the safe landing into a 2.2 m/s crash.
