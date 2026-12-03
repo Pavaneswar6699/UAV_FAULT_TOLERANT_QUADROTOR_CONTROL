@@ -181,6 +181,17 @@ are cut; motors are cut if the tilt passes 70° or if the drone has not taken of
 blocks the whole Python interpreter while it waits for data. The stock controllers get the mission
 trajectory as setpoints (they ignore the MPC's acceleration feed-forward and would not take off).
 
+### Without motion capture (Flow deck)
+
+Replace `--mocap-type ... --mocap-host ...` with `--no-mocap`, e.g.
+`python scripts/hw_fly_mission.py --controller ftc --fault-rpm 0.5 --no-mocap --alt 0.5`.
+The drone then uses its own estimate from a Flow deck v2 (or Lighthouse/Loco); the script will not
+take off if no such deck is detected. Fly over a textured floor (plain glossy floors confuse the
+flow sensor), keep the mission below about 1 m, and tether it for the fault tests. Two things
+change: the logged position is the drone's own estimate (no independent ground truth, so drift
+does not show in the log; film the flight or mark the floor), and the flow sensor has not been
+tested while the drone spins at ~25 rad/s after the fault, so expect more drift than in CrazySim.
+
 ## Before the first real flight
 
 - The flight scripts and firmware app are written against the current Bitcraze firmware and

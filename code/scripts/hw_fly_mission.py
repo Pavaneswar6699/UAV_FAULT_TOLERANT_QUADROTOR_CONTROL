@@ -6,11 +6,13 @@
     python scripts/hw_fly_mission.py --controller ftc --fault-motor 1 --fault-waypoint 2 --mocap-host <IP>
     # demo day, if the evaluator applies the limit externally: only send the notification
     python scripts/hw_fly_mission.py --controller ftc --fault-motor 1 --fault-key --no-inject --mocap-host <IP>
+    # no mocap: the drone's own position deck (Flow deck v2, Lighthouse or Loco) gives the position
+    python scripts/hw_fly_mission.py --controller ftc --fault-motor 1 --no-mocap
     # rehearse in CrazySim (no mocap; start CrazySim with CF2_BUILD=build_ftc, see sim/LINUX_SETUP.md)
     python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc
 
 Keys while flying:  f = trigger the fault now,  q (or Ctrl+C) = KILL motors.
-Safety: no take-off until mocap frames arrive; if they stop for 0.3 s the drone lands where it is,
+Safety: no take-off until mocap frames arrive (with --no-mocap: until a position deck is found); if they stop for 0.3 s the drone lands where it is,
 after 2 s without them the motors are cut; motors are cut if the drone tilts past 70 deg.
 Logs go to logs/flight_YYYYMMDD_HHMMSS.csv (plot with scripts/plot_log.py).
 """
@@ -38,6 +40,7 @@ from ftqc.params import QuadParams  # noqa: E402
 
 STOCK_CONTROLLER_ID = {"pid": 1, "indi": 3}     # ours ("ftc") reports its own id: ftc.controllerId
 SIM_URI = "udp://127.0.0.1:19850"               # CrazySim's first drone
+POSITION_DECKS = ("deck.bcFlow2", "deck.bcFlow", "deck.bcLighthouse4", "deck.bcLoco")
 MOCAP_STALE_LAND_S = 0.3                         # no mocap frame for this long: land where it is
 MOCAP_STALE_KILL_S = 2.0                         # ... for this long: cut the motors
 KILL_TILT_DEG = 70.0
@@ -201,6 +204,17 @@ def add_logs(cf, state, rows_lock, ftc):
     return configs
 
 
+def find_position_deck(cf):
+    """Name of the attached deck that gives the drone a position on its own, or None."""
+    for name in POSITION_DECKS:
+        try:
+            if int(cf.param.get_value(name)):
+                return name.split(".bc")[1]
+        except (KeyError, ValueError, TypeError, AttributeError):
+            pass                                # deck not in this firmware
+    return None
+
+
 def set_param(cf, name, value, timeout=2.0):
     """Set a parameter and wait until the drone confirms it (cflib sets parameters asynchronously)."""
     cf.param.set_value(name, str(value))
@@ -249,6 +263,8 @@ def main():
                     help="the mocap streams with Y up (Motive VRPN often does): convert to Z up. "
                          "Run scripts/mocap_check.py first to find out")
     ap.add_argument("--mocap-host", default=None, help="IP of the mocap PC (required unless --sim)")
+    ap.add_argument("--no-mocap", action="store_true",
+                    help="no motion capture: use the drone's own estimate (needs a Flow deck v2, Lighthouse or Loco)")
     ap.add_argument("--body", default="cf", help="rigid-body name in the mocap software")
     ap.add_argument("--controller", choices=["ftc", *STOCK_CONTROLLER_ID], default="ftc")
     ap.add_argument("--no-fault", action="store_true")
@@ -270,8 +286,8 @@ def main():
                     help="set any firmware parameter before take-off, e.g. --set ftc.kRate=18 (repeatable)")
     args = ap.parse_args()
 
-    if not args.sim and not args.mocap_host:
-        ap.error("--mocap-host is required for real flights (or use --sim for CrazySim)")
+    if not args.sim and not args.no_mocap and not args.mocap_host:
+        ap.error("--mocap-host is required for real flights (or --no-mocap with a Flow deck, or --sim)")
     uri = args.uri or (SIM_URI if args.sim else "radio://0/80/2M/E7E7E7E7E7")
     model = dict(SIM_MODELS[args.model]) if args.sim else {}
     mass = args.mass or model.get("mass", QuadParams.mass)
@@ -301,7 +317,14 @@ def main():
     with SyncCrazyflie(uri, cf=Crazyflie(rw_cache="./cache")) as scf, open(log_path, "w", newline="") as fh:
         cf = scf.cf
         try:
-            if not args.sim:
+            if args.no_mocap and not args.sim:
+                deck = find_position_deck(cf)
+                if deck is None:
+                    print("ABORT before take-off: --no-mocap needs a Flow deck v2, Lighthouse or Loco deck, none found")
+                    return
+                print(f"no mocap: position from the {deck} deck")
+                set_param(cf, "stabilizer.estimator", "2")          # Kalman, fuses the deck
+            elif not args.sim:
                 bridge = MocapBridge(cf, args.mocap_type, args.mocap_host, args.body, y_up=args.mocap_y_up)
                 bridge.start()
                 if not bridge.wait_first_frame(5.0):
