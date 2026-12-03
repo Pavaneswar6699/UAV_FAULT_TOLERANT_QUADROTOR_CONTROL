@@ -2,7 +2,7 @@
 
 The constants come from crazyflie-firmware `platform_defaults_cf2.h`
 (ARM_LENGTH, CF_MASS, THRUST_MAX, THRUST2TORQUE). Re-measure the mass with
-your mocap markers on and pass it in, because the post-fault margin is tiny.
+all decks on and pass it in, because the post-fault margin is tiny.
 """
 from dataclasses import dataclass, field
 

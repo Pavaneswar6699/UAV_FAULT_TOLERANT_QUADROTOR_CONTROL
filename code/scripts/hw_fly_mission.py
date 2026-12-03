@@ -1,25 +1,26 @@
-"""Fly the waypoint mission on the real Crazyflie with motion capture (or in CrazySim), MPC on the laptop.
+"""Fly the waypoint mission (square or circle) on the real Crazyflie or in CrazySim, MPC on the laptop.
+The real drone uses its own position estimate from its deck (Flow deck v2; Lighthouse or Loco also work).
 
-    # healthy baseline with the stock PID controller (works on stock firmware)
-    python scripts/hw_fly_mission.py --controller pid --no-fault --mocap-host <IP>
-    # our controller, fault on motor 1 at waypoint 2 (we emulate the 50% limit ourselves)
-    python scripts/hw_fly_mission.py --controller ftc --fault-motor 1 --fault-waypoint 2 --mocap-host <IP>
+    # healthy flights
+    python scripts/hw_fly_mission.py --controller ftc --path square --no-fault
+    python scripts/hw_fly_mission.py --controller ftc --path circle --no-fault
+    # fault on motor 1 halfway along the path (we emulate the 50% RPM limit ourselves)
+    python scripts/hw_fly_mission.py --controller ftc --path square --fault-motor 1
+    python scripts/hw_fly_mission.py --controller ftc --path circle --fault-motor 1
+    # stock PID baseline (works on stock firmware)
+    python scripts/hw_fly_mission.py --controller pid --path square --no-fault
     # demo day, if the evaluator applies the limit externally: only send the notification
-    python scripts/hw_fly_mission.py --controller ftc --fault-motor 1 --fault-key --no-inject --mocap-host <IP>
-    # no mocap: the drone's own position deck (Flow deck v2, Lighthouse or Loco) gives the position
-    python scripts/hw_fly_mission.py --controller ftc --fault-motor 1 --no-mocap
-    # rehearse in CrazySim (no mocap; start CrazySim with CF2_BUILD=build_ftc, see sim/LINUX_SETUP.md)
-    python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc
+    python scripts/hw_fly_mission.py --controller ftc --fault-motor 1 --fault-key --no-inject
+    # rehearse in CrazySim (start CrazySim with CF2_BUILD=build_ftc first, see README)
+    python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc --path circle
 
 Keys while flying:  f = trigger the fault now,  q (or Ctrl+C) = KILL motors.
-Safety: no take-off until mocap frames arrive (with --no-mocap: until a position deck is found); if they stop for 0.3 s the drone lands where it is,
-after 2 s without them the motors are cut; motors are cut if the drone tilts past 70 deg.
-Logs go to logs/flight_YYYYMMDD_HHMMSS.csv (plot with scripts/plot_log.py).
+Safety: no take-off without a position deck; motors are cut if the drone tilts past 70 deg or
+does not take off when it should. Logs go to logs/flight_*.csv (plot with scripts/plot_log.py).
 """
 import argparse
 import csv
 import math
-import multiprocessing
 import os
 import sys
 import threading
@@ -34,15 +35,13 @@ from cflib.crazyflie import Crazyflie  # noqa: E402
 from cflib.crazyflie.log import LogConfig  # noqa: E402
 from cflib.crazyflie.syncCrazyflie import SyncCrazyflie  # noqa: E402
 
-from ftqc.mission import DEFAULT_WAYPOINTS, Mission  # noqa: E402
+from ftqc.mission import PATHS, Mission, path_waypoints  # noqa: E402
 from ftqc.mpc import MPCConfig, PositionMPC, acc_limits  # noqa: E402
 from ftqc.params import QuadParams  # noqa: E402
 
 STOCK_CONTROLLER_ID = {"pid": 1, "indi": 3}     # ours ("ftc") reports its own id: ftc.controllerId
 SIM_URI = "udp://127.0.0.1:19850"               # CrazySim's first drone
 POSITION_DECKS = ("deck.bcFlow2", "deck.bcFlow", "deck.bcLighthouse4", "deck.bcLoco")
-MOCAP_STALE_LAND_S = 0.3                         # no mocap frame for this long: land where it is
-MOCAP_STALE_KILL_S = 2.0                         # ... for this long: cut the motors
 KILL_TILT_DEG = 70.0
 LANDED_Z = 0.04
 SAFE_TOUCHDOWN_MS = 1.0                          # summary: faster (or tilted > 30 deg) counts as a crash
@@ -82,100 +81,6 @@ class KeyReader:
         if self.tty and not self.win:
             import termios
             termios.tcsetattr(self.fd, termios.TCSADRAIN, self.old)
-
-
-def y_up_to_z_up(p, q):
-    """Motive can stream VRPN with Y up (its own convention); the Crazyflie needs Z up.
-    Change of axes (x, y, z) -> (x, -z, y), applied to the position and the quaternion's vector part."""
-    return (p[0], -p[2], p[1]), (q[0], -q[2], q[1], q[3])
-
-
-def _mocap_worker(mocap_type, host, body, shared, err, y_up=False):
-    """Runs in its own process: the motioncapture library blocks the whole Python interpreter while it
-    connects or waits for a frame, which would freeze the flight loop (and the kill key) in a thread."""
-    try:
-        import motioncapture
-        mc = motioncapture.connect(mocap_type, {"hostname": host})
-        while True:
-            mc.waitForNextFrame()
-            obj = mc.rigidBodies.get(body)
-            if obj is None:
-                continue
-            p, q = obj.position, (obj.rotation.x, obj.rotation.y, obj.rotation.z, obj.rotation.w)
-            if not np.all(np.isfinite(p)):
-                continue
-            if y_up:
-                p, q = y_up_to_z_up(p, q)
-            with shared.get_lock():
-                shared[1:9] = [time.time(), p[0], p[1], p[2], q[0], q[1], q[2], q[3]]
-                shared[0] += 1
-    except Exception as e:  # noqa: BLE001  reported to the main process, which lands or aborts
-        err.value = str(e).encode()[:255]
-
-
-class MocapBridge:
-    """Reads the rigid-body pose from the lab motion-capture system (in a separate process) and
-    forwards every new frame to the Crazyflie as an external pose."""
-
-    def __init__(self, cf, mocap_type, host, body, worker=_mocap_worker, y_up=False):
-        ctx = multiprocessing.get_context("spawn")
-        self.cf = cf
-        self.shared = ctx.Array("d", 9)        # [frame count, time, x, y, z, qx, qy, qz, qw]
-        self.err = ctx.Array("c", 256)
-        self.proc = ctx.Process(target=worker, args=(mocap_type, host, body, self.shared, self.err, y_up),
-                                daemon=True)
-        self.sender = threading.Thread(target=self._forward, daemon=True)
-        self.running = True
-        self.last_pos = None
-        self.last_time = None      # time.time() of the last frame that contained the body
-
-    @property
-    def error(self):
-        msg = self.err.value.decode(errors="replace")
-        if msg:
-            return msg
-        if self.last_time is not None and not self.proc.is_alive():
-            return "mocap process stopped"
-        return None
-
-    def start(self):
-        self.proc.start()
-        self.sender.start()
-
-    def _forward(self):
-        seen = 0
-        while self.running:
-            with self.shared.get_lock():
-                frame = list(self.shared)
-            if frame[0] != seen:
-                seen = frame[0]
-                t, x, y, z, qx, qy, qz, qw = frame[1:]
-                self.last_pos, self.last_time = np.array([x, y, z]), t
-                self.cf.extpos.send_extpose(x, y, z, qx, qy, qz, qw)
-            time.sleep(0.002)
-
-    def age(self):
-        """Seconds since the last frame with the body (inf if none yet or the reader died)."""
-        if self.last_time is None or not self.proc.is_alive() or self.err.value:
-            return math.inf
-        return time.time() - self.last_time
-
-    def wait_first_frame(self, timeout):
-        end = time.time() + timeout
-        while time.time() < end and not self.err.value:
-            if self.last_time is not None:
-                return True
-            time.sleep(0.05)
-        return False
-
-    def stop(self):
-        self.running = False
-        if self.proc.is_alive():
-            self.proc.terminate()
-            self.proc.join(1.0)
-            if self.proc.is_alive():
-                self.proc.kill()
-                self.proc.join(1.0)
 
 
 def add_logs(cf, state, rows_lock, ftc):
@@ -256,20 +161,14 @@ def summary(rows, outcome, t_fault):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--uri", default=None, help="default: radio://0/80/2M/E7E7E7E7E7, or CrazySim with --sim")
-    ap.add_argument("--sim", action="store_true", help="fly in CrazySim: no mocap, the model's constants")
+    ap.add_argument("--sim", action="store_true", help="fly in CrazySim with the model's constants")
     ap.add_argument("--model", choices=list(SIM_MODELS), default="cf2x_L250", help="CrazySim model (--sim only)")
-    ap.add_argument("--mocap-type", default="optitrack", help="optitrack (NatNet), vrpn, vicon, qualisys, ...")
-    ap.add_argument("--mocap-y-up", action="store_true",
-                    help="the mocap streams with Y up (Motive VRPN often does): convert to Z up. "
-                         "Run scripts/mocap_check.py first to find out")
-    ap.add_argument("--mocap-host", default=None, help="IP of the mocap PC (required unless --sim)")
-    ap.add_argument("--no-mocap", action="store_true",
-                    help="no motion capture: use the drone's own estimate (needs a Flow deck v2, Lighthouse or Loco)")
-    ap.add_argument("--body", default="cf", help="rigid-body name in the mocap software")
+    ap.add_argument("--path", choices=list(PATHS), default="square", help="mission path (both 0.5 m wide)")
     ap.add_argument("--controller", choices=["ftc", *STOCK_CONTROLLER_ID], default="ftc")
     ap.add_argument("--no-fault", action="store_true")
     ap.add_argument("--fault-motor", type=int, choices=[1, 2, 3, 4], default=1)
-    ap.add_argument("--fault-waypoint", type=int, default=2, help="trigger 0.5 s after this waypoint")
+    ap.add_argument("--fault-waypoint", type=int, default=None,
+                    help="trigger 0.5 s after this waypoint (default: halfway, square 2 of 4, circle 6 of 12)")
     ap.add_argument("--fault-key", action="store_true", help="trigger only with the f key")
     ap.add_argument("--no-inject", action="store_true", help="do not emulate the limit (evaluator does)")
     ap.add_argument("--fault-rpm", type=float, default=0.5,
@@ -286,8 +185,11 @@ def main():
                     help="set any firmware parameter before take-off, e.g. --set ftc.kRate=18 (repeatable)")
     args = ap.parse_args()
 
-    if not args.sim and not args.no_mocap and not args.mocap_host:
-        ap.error("--mocap-host is required for real flights (or --no-mocap with a Flow deck, or --sim)")
+    n_wp = len(PATHS[args.path][0])
+    if args.fault_waypoint is None:
+        args.fault_waypoint = n_wp // 2
+    if not args.no_fault and not args.fault_key and not 1 <= args.fault_waypoint < n_wp:
+        ap.error(f"--fault-waypoint must be 1..{n_wp - 1} for the {args.path} ({n_wp} waypoints)")
     uri = args.uri or (SIM_URI if args.sim else "radio://0/80/2M/E7E7E7E7E7")
     model = dict(SIM_MODELS[args.model]) if args.sim else {}
     mass = args.mass or model.get("mass", QuadParams.mass)
@@ -312,28 +214,17 @@ def main():
     log_path = os.path.join("logs", time.strftime(f"{where}_{args.controller}_%Y%m%d_%H%M%S.csv"))
     state, lock = {}, threading.Lock()
     keys = KeyReader()
-    bridge = None
     rows, outcome, t_fault = [], "stopped", None
     with SyncCrazyflie(uri, cf=Crazyflie(rw_cache="./cache")) as scf, open(log_path, "w", newline="") as fh:
         cf = scf.cf
         try:
-            if args.no_mocap and not args.sim:
+            if not args.sim:
                 deck = find_position_deck(cf)
                 if deck is None:
-                    print("ABORT before take-off: --no-mocap needs a Flow deck v2, Lighthouse or Loco deck, none found")
+                    print("ABORT before take-off: no position deck found (Flow deck v2, Lighthouse or Loco)")
                     return
-                print(f"no mocap: position from the {deck} deck")
+                print(f"position from the {deck} deck")
                 set_param(cf, "stabilizer.estimator", "2")          # Kalman, fuses the deck
-            elif not args.sim:
-                bridge = MocapBridge(cf, args.mocap_type, args.mocap_host, args.body, y_up=args.mocap_y_up)
-                bridge.start()
-                if not bridge.wait_first_frame(5.0):
-                    why = bridge.error or f"no frames with rigid body '{args.body}' from {args.mocap_host}"
-                    print(f"ABORT before take-off: mocap not working ({why})")
-                    return
-                print(f"mocap OK: '{args.body}' at {np.round(bridge.last_pos, 3)}")
-                set_param(cf, "stabilizer.estimator", "2")          # Kalman, fuses mocap pose
-                set_param(cf, "locSrv.extQuatStdDev", "0.06")
             if args.controller == "ftc":
                 for name, val in model.items():
                     set_param(cf, f"ftc.{name}", str(val))
@@ -364,21 +255,21 @@ def main():
             time.sleep(0.5)
             with lock:
                 start = np.array([state.get("stateEstimate.x", 0.0), state.get("stateEstimate.y", 0.0), 0.0])
+            waypoints, stop = path_waypoints(args.path, start, args.alt)
             mission = Mission(start, takeoff_alt=args.alt, settle=args.fault_settle,
-                              fault_land_speed=args.fault_land_speed,
-                              waypoints=[(start[0] + w[0], start[1] + w[1], args.alt) for w in DEFAULT_WAYPOINTS])
+                              fault_land_speed=args.fault_land_speed, waypoints=waypoints, waypoint_hold=stop)
+
             arming = cf.supervisor if hasattr(cf, "supervisor") else cf.platform   # newer cflib: supervisor
             arming.send_arming_request(True)
             time.sleep(0.5)
 
             writer = csv.writer(fh)
             writer.writerow(["t", "x", "y", "z", "vx", "vy", "vz", "rx", "ry", "rz", "phase", "roll", "pitch",
-                             "yaw", "gyro_z", "f1", "f2", "f3", "f4", "mode", "fault_injected", "fault_notified",
-                             "mocap_age"])
+                             "yaw", "gyro_z", "f1", "f2", "f3", "f4", "mode", "fault_injected", "fault_notified"])
             t0 = time.time()
             injected = notified = decision_shown = False
             t_max = mission.t_end + 15.0
-            print(f"flying {args.controller} ({'CrazySim ' + args.model if args.sim else 'real drone'}): "
+            print(f"flying {args.controller}, {args.path} ({'CrazySim ' + args.model if args.sim else 'real drone'}): "
                   "f = fault now, q = KILL")
             while True:
                 t = time.time() - t0
@@ -391,7 +282,6 @@ def main():
                 pos = np.array([s.get("stateEstimate.x", 0), s.get("stateEstimate.y", 0), s.get("stateEstimate.z", 0)])
                 vel = np.array([s.get("stateEstimate.vx", 0), s.get("stateEstimate.vy", 0), s.get("stateEstimate.vz", 0)])
                 tilt = tilt_deg(s.get("stateEstimate.roll", 0), s.get("stateEstimate.pitch", 0))
-                age = bridge.age() if bridge else 0.0
 
                 if t > mission.waypoint_times[0] + 1.0 and mission.fault_t is None and max(r[1] for r in rows) < 0.15:
                     outcome = "DID NOT TAKE OFF (not armed, or no thrust): motors cut"
@@ -399,12 +289,6 @@ def main():
                 if tilt > KILL_TILT_DEG:
                     outcome = f"FLIPPED (tilt {tilt:.0f} deg): motors cut"
                     break
-                if age > MOCAP_STALE_KILL_S:
-                    outcome = f"mocap lost for {age:.1f} s: motors cut"
-                    break
-                if age > MOCAP_STALE_LAND_S and mission.abort_t is None:
-                    print(f"mocap lost ({bridge.error or 'no frames'}): landing where it is")
-                    mission.abort(t, pos)
 
                 if use_fault and t_fault is None:
                     auto = (not args.fault_key) and t >= mission.waypoint_times[args.fault_waypoint] + 0.5
@@ -448,13 +332,12 @@ def main():
                                  s.get("stateEstimate.roll", 0), s.get("stateEstimate.pitch", 0),
                                  s.get("stateEstimate.yaw", 0), s.get("gyro.z", 0),
                                  s.get("ftc.f1", 0), s.get("ftc.f2", 0), s.get("ftc.f3", 0), s.get("ftc.f4", 0),
-                                 s.get("ftc.mode", 0), int(injected), int(notified), f"{min(age, 99):.3f}"])
+                                 s.get("ftc.mode", 0), int(injected), int(notified)])
                 rows.append((t, pos[2], vel[2], tilt, s.get("gyro.z", 0)))
-                if phase in ("land", "fault_land", "abort_land") and pos[2] < LANDED_Z:
+                if phase in ("land", "fault_land") and pos[2] < LANDED_Z:
                     outcome = {"land": ("finished the mission after the fault and landed" if mission.decision
                                         else "finished the mission and landed"),
-                               "fault_land": "landed after the fault",
-                               "abort_land": "landed after losing mocap"}[phase]
+                               "fault_land": "landed after the fault"}[phase]
                     break
                 if t > t_max:
                     outcome = "timeout: motors cut"
@@ -470,8 +353,6 @@ def main():
                 cf.param.set_value("ftc.faultMotor", "0")
             if args.sim:
                 cf.param.set_value("fault.motor", "0")
-            if bridge:
-                bridge.stop()
             keys.close()
     summary(rows, outcome, t_fault)
     print(f"log saved to {log_path}")

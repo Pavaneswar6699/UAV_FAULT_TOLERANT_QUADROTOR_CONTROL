@@ -4,7 +4,7 @@ import numpy as np
 
 from .allocation import mixer_matrix
 from .controller import FTController
-from .mission import Mission
+from .mission import Mission, path_waypoints
 from .mpc import MPCConfig, PositionMPC, acc_limits
 from .params import G, Gains, QuadParams
 
@@ -57,15 +57,18 @@ class QuadSim:
         return np.degrees(np.arccos(np.clip(self.R[2, 2], -1, 1)))
 
 
-def simulate(mode="ftc", fault_motor=1, fault_waypoint=2, notify_delay=0.0,
-             p=None, g=None, mpc_cfg=None, t_max=40.0, seed=0):
+def simulate(mode="ftc", fault_motor=1, fault_waypoint=None, notify_delay=0.0,
+             p=None, g=None, mpc_cfg=None, t_max=40.0, seed=0, path="square"):
     """Run one flight. mode: "ftc" (ours) or "pid" (baseline, never told about the fault).
     fault_motor=0 runs a healthy mission. Returns (log dict of arrays, summary dict)."""
     p = p or QuadParams()
     g = g or Gains()
     mpc_cfg = mpc_cfg or MPCConfig()
     start = np.array([0.0, 0.0, 0.0])
-    mission = Mission(start)
+    waypoints, stop = path_waypoints(path, start, 0.6)
+    mission = Mission(start, waypoints=waypoints, waypoint_hold=stop)
+    if fault_waypoint is None:
+        fault_waypoint = len(waypoints) // 2          # halfway along the path
     sim = QuadSim(p, pos=[0.0, 0.0, 0.0], seed=seed)
     sim.pos[2] = 0.6                      # start hovering at the take-off point
     mission_t0 = mission.waypoint_times[0]

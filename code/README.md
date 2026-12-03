@@ -5,12 +5,14 @@ motor and **drops yaw** (the weak motor's diagonal partner slows to match it, so
 level while spinning). It then holds position for 2 s and checks its health: if it holds height
 (10 cm), position (30 cm) and tilt (20°) it **continues** the remaining waypoints at half speed,
 otherwise it **lands** where it is (`ftqc/mission.py`; it lands at once if it sinks during the hold). MPC (laptop) plans the path; INDI (drone)
-controls the attitude.
+controls the attitude. Two mission paths, both 0.5 m wide and starting above the take-off point:
+a **square** (stops at each corner) and a **circle** (12 points, flown smoothly). The fault comes
+halfway along either path.
 
 ```
 laptop (Python)                                   Crazyflie (C, firmware app)
 mission -> MPC (thrust limits) --radio-->  position tracking -> tilt control -> INDI rate loop
-mocap -> extpos ---------------radio-->      -> fault-aware mixer (drops yaw) -> 4 motor forces
+Flow deck -> onboard Kalman estimate          -> fault-aware mixer (drops yaw) -> 4 motor forces
 ```
 
 | Folder | What it is |
@@ -18,7 +20,7 @@ mocap -> extpos ---------------radio-->      -> fault-aware mixer (drops yaw) ->
 | `ftqc/` | Python: parameters, mixer, controller (twin of the C code), MPC, mission, simulator |
 | `scripts/run_sim.py` | Simulates healthy / PID baseline with fault / our controller with fault |
 | `scripts/hw_calibrate_motor.py` | Bench tool: tachometer readings -> command for 50% RPM |
-| `scripts/hw_fly_mission.py` | Real flight: mocap bridge, MPC loop, fault trigger, CSV log |
+| `scripts/hw_fly_mission.py` | Real flight / CrazySim: square or circle path, MPC loop, fault trigger, CSV log |
 | `scripts/plot_log.py` | Plots a real-flight log |
 | `firmware/app_ftc/` | Crazyflie out-of-tree controller app (`stabilizer.controller = 6`) |
 | `firmware/test_host/` | PC test for the C controller core |
@@ -66,9 +68,11 @@ Each run: terminal 1 starts the simulator, terminal 2 flies; restart the simulat
 cd ~/CrazySim/crazyflie-firmware
 CF2_BUILD=build_ftc bash tools/crazyflie-simulation/simulator_files/mujoco/launch/sitl_singleagent.sh -m cf2x_L250 -x 0 -y 0 --yaw-drag 2e-5
 # terminal 2 (from code/, with ~/cfenv active)
-python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc --no-fault   # healthy mission
-python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc              # fault on M1 at waypoint 2
-python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller pid              # stock PID, same fault
+python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc --path square --no-fault   # healthy
+python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc --path circle --no-fault
+python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc --path square              # fault on M1 halfway
+python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller ftc --path circle
+python scripts/hw_fly_mission.py --sim --model cf2x_L250 --controller pid --path square              # stock PID, same fault
 ```
 Results (2026-11-29, `cf2x_L250`, motor time constant 0.145 s):
 
@@ -147,50 +151,42 @@ python scripts/hw_calibrate_motor.py --motor 1
 Type the tachometer reading at each step. Then do a tethered hover with `ftc.injMotor=1` and
 adjust `ftc.injCap` until the tachometer shows 50% of max RPM on that motor.
 
-## 4. Real flights (with the lab motion capture)
+## 4. Real flights (Flow deck, no motion capture)
 
-1. In the mocap software, create a rigid body named `cf` from 3–4 markers in an **uneven**
-   pattern, with x pointing to the drone's front.
-2. `python -m pip install -r requirements.txt`
-3. Pick how the pose reaches the laptop. **VRPN** (Motive: Settings → Streaming → VRPN, enable,
-   port 3883; the rigid-body name is the tracker name) works on any Ubuntu with no ROS: the
-   `motioncapture` library speaks VRPN directly, use `--mocap-type vrpn`. NatNet is
-   `--mocap-type optitrack`. Check the stream by hand before flying:
-   `python scripts/mocap_check.py --mocap-type vrpn --mocap-host <PC IP>`
-   Lifting the drone must raise z, and level must read body up ≈ (0, 0, 1). If y rises instead,
-   the stream is Y up: add `--mocap-y-up` to the check and to every flight command.
-4. Healthy baseline with the stock controller (no custom firmware needed):
-   `python scripts/hw_fly_mission.py --controller pid --no-fault --mocap-type vrpn --mocap-host <PC IP>`
-5. Our controller, healthy: `python scripts/hw_fly_mission.py --controller ftc --no-fault ...`
-6. Fault tests, **tethered and low first** (`--alt 0.3` lowers the mission). Start mild, then the brief:
-   `python scripts/hw_fly_mission.py --controller ftc --fault-rpm 0.7 ...` (70% RPM, should land gently)
-   `python scripts/hw_fly_mission.py --controller ftc --fault-rpm 0.5 ...` (50% RPM, the brief)
-   If the bench calibration gives a different thrust cap for 50% RPM, pass it with `--inj-cap`.
-7. Demo day: press `f` (or let the waypoint trigger it): the script applies the limit **and**
+The drone flies on its own position estimate from the Flow deck v2 (Lighthouse or Loco also
+work); the script will not take off if no such deck is detected. Fly over a textured floor (plain
+glossy floors confuse the flow sensor) and keep the mission below about 1 m.
+
+1. `python -m pip install -r requirements.txt`
+2. Flash the firmware app **over USB** (a radio flash to the default address can hit another
+   drone): `cd firmware/app_ftc && make CRAZYFLIE_BASE=~/crazyflie-firmware cload CLOAD_CMDS="-w usb://0"`.
+   In cfclient the Parameters tab must then show an `ftc` group. Close cfclient before flying.
+3. Add `--uri radio://0/<channel>/2M/<address>` (your drone's, from cfclient) to every command.
+4. Healthy flights, both paths:
+   `python scripts/hw_fly_mission.py --controller ftc --path square --no-fault --alt 0.5`
+   `python scripts/hw_fly_mission.py --controller ftc --path circle --no-fault --alt 0.5`
+   (`--controller pid` gives the stock-controller baseline.)
+5. Fault tests, **tethered and low first** (`--alt 0.3`), fresh battery. Start mild, then the brief:
+   `python scripts/hw_fly_mission.py --controller ftc --path square --fault-rpm 0.7 --alt 0.3` (should continue)
+   `python scripts/hw_fly_mission.py --controller ftc --path square --fault-rpm 0.5 --alt 0.3` (50% RPM, the brief)
+   and the same with `--path circle`. If the bench calibration gives a different thrust cap for
+   50% RPM, pass it with `--inj-cap`.
+6. Demo day: press `f` (or let the halfway point trigger it): the script applies the limit **and**
    notifies the controller in the same step. Avoid `--fault-key --no-inject` (the evaluator applies
    the limit and you press `f` when told) unless their system notifies at the same instant: in
    CrazySim a notification only 0.1 s late turns the safe landing into a 2.2 m/s crash.
 
-Keys: `f` = trigger the fault, `q` or Ctrl+C = **kill motors**. Logs: `logs/flight_*.csv`,
-plot with `python scripts/plot_log.py logs/flight_....csv`.
+Keys: `f` = trigger the fault, `q` or Ctrl+C = **kill motors** (never Ctrl+Z: it only pauses the
+script). Logs: `logs/flight_*.csv`, plot with `python scripts/plot_log.py logs/flight_....csv`.
 
-Safety built into the script: it does not take off until mocap frames of the rigid body arrive
-(5 s timeout); if they stop for 0.3 s mid-flight the drone lands where it is, after 2 s the motors
-are cut; motors are cut if the tilt passes 70° or if the drone has not taken off when it should
-(e.g. not armed). The mocap reader runs in its own process, because the motioncapture library
-blocks the whole Python interpreter while it waits for data. The stock controllers get the mission
-trajectory as setpoints (they ignore the MPC's acceleration feed-forward and would not take off).
+Safety built into the script: no take-off without a position deck; motors are cut if the tilt
+passes 70° or if the drone has not taken off when it should (e.g. not armed). The stock
+controllers get the mission trajectory as setpoints (they ignore the MPC's acceleration
+feed-forward and would not take off).
 
-### Without motion capture (Flow deck)
-
-Replace `--mocap-type ... --mocap-host ...` with `--no-mocap`, e.g.
-`python scripts/hw_fly_mission.py --controller ftc --fault-rpm 0.5 --no-mocap --alt 0.5`.
-The drone then uses its own estimate from a Flow deck v2 (or Lighthouse/Loco); the script will not
-take off if no such deck is detected. Fly over a textured floor (plain glossy floors confuse the
-flow sensor), keep the mission below about 1 m, and tether it for the fault tests. Two things
-change: the logged position is the drone's own estimate (no independent ground truth, so drift
-does not show in the log; film the flight or mark the floor), and the flow sensor has not been
-tested while the drone spins at ~25 rad/s after the fault, so expect more drift than in CrazySim.
+The logged position is the drone's own estimate, so drift does not show in the log: film every
+flight or mark the floor. The flow sensor has not been tested while the drone spins at ~25 rad/s
+after the fault, so expect more drift than in CrazySim.
 
 ## Before the first real flight
 
