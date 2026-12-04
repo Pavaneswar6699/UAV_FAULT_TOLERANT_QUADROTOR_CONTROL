@@ -4,7 +4,7 @@ import numpy as np
 
 from .allocation import mixer_matrix
 from .controller import FTController
-from .mission import Mission
+from .mission import Mission, path_waypoints
 from .mpc import MPCConfig, PositionMPC, acc_limits
 from .params import G, Gains, QuadParams
 
@@ -57,15 +57,18 @@ class QuadSim:
         return np.degrees(np.arccos(np.clip(self.R[2, 2], -1, 1)))
 
 
-def simulate(mode="ftc", fault_motor=1, fault_waypoint=2, notify_delay=0.0,
-             p=None, g=None, mpc_cfg=None, t_max=40.0, seed=0):
+def simulate(mode="ftc", fault_motor=1, fault_waypoint=None, notify_delay=0.0,
+             p=None, g=None, mpc_cfg=None, t_max=40.0, seed=0, path="square"):
     """Run one flight. mode: "ftc" (ours) or "pid" (baseline, never told about the fault).
     fault_motor=0 runs a healthy mission. Returns (log dict of arrays, summary dict)."""
     p = p or QuadParams()
     g = g or Gains()
     mpc_cfg = mpc_cfg or MPCConfig()
     start = np.array([0.0, 0.0, 0.0])
-    mission = Mission(start)
+    waypoints, stop = path_waypoints(path, start, 0.6)
+    mission = Mission(start, waypoints=waypoints, waypoint_hold=stop)
+    if fault_waypoint is None:
+        fault_waypoint = len(waypoints) // 2          # halfway along the path
     sim = QuadSim(p, pos=[0.0, 0.0, 0.0], seed=seed)
     sim.pos[2] = 0.6                      # start hovering at the take-off point
     mission_t0 = mission.waypoint_times[0]
@@ -95,6 +98,7 @@ def simulate(mode="ftc", fault_motor=1, fault_waypoint=2, notify_delay=0.0,
             mission.notify_fault(tm, sim.pos)
             lo, hi = acc_limits(p, fault_motor, 0.25)
         if i % n_mpc == 0:
+            mission.observe(tm, sim.pos, sim.tilt_deg())        # health check after the fault
             ref, phase = mission.ref_traj(tm, mpc_cfg.horizon, mpc_cfg.dt)
             ref_now = ref[0]
             acc, p1, v1 = mpc.solve(sim.pos, sim.vel, ref, lo, hi)
@@ -116,6 +120,7 @@ def simulate(mode="ftc", fault_motor=1, fault_waypoint=2, notify_delay=0.0,
             summary.update(result="landed" if ok else "crashed", t_end=t,
                            touchdown_speed=float(-sim.vel[2]), touchdown_tilt=float(sim.tilt_deg()))
             break
+    summary.update(decision=mission.decision, health=mission.health)
     summary.update(t_fault=t_fault, max_tilt_after_fault=float(max_tilt_after),
                    max_yaw_rate=float(np.max(np.abs(log["yaw_rate"]))) if log["yaw_rate"] else 0.0,
                    final_pos=[float(v) for v in sim.pos])

@@ -4,4 +4,3 @@ scipy
 matplotlib
 # real flights (Crazyflie radio + lab motion capture)
 cflib
-motioncapture

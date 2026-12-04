@@ -49,8 +49,11 @@ bash tools/crazyflie-simulation/simulator_files/mujoco/launch/sitl_singleagent.s
 - **Builds our controller in** (`../firmware/*.c`, from this repo's folder in your home directory; set
   `cmake -DINDI_WLS_DIR=...` if the repo is elsewhere) as controller 5, and lets the firmware send
   per-motor forces to CrazySim.
+  With `cmake -DOOT_CONTROLLER=ftc` in a second build folder (`sitl_make/build_ftc`) it builds the
+  flight app from `code/firmware/app_ftc` instead: see "CrazySim" in `code/README.md`.
 
 `simulator.patch`:
+- lets the launch script run another firmware build: `CF2_BUILD=build_ftc bash .../sitl_singleagent.sh ...`.
 - adds `--yaw-drag <k>`: air drag against spinning, which CrazySim leaves out. Without it a drone that
   loses a motor spins faster and faster until the gyro saturates.
 - keeps the simulation at real time (RTF 1.00 in the bottom-right corner of the 3D window). The firmware

@@ -12,3 +12,12 @@ firmware/build/
 
 # OS clutter
 .DS_Store
+
+# Crazyflie app build output (make in code/firmware/app_ftc/)
+code/firmware/app_ftc/build/
+code/firmware/app_ftc/src/*.o
+code/firmware/app_ftc/src/.*.cmd
+code/logs/
+code/cache/
+code/firmware/app_ftc/*.o
+code/firmware/app_ftc/.*.cmd

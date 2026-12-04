@@ -5,4 +5,8 @@ CONFIG_CONTROLLER_OOT=y
 # Total flying mass in milligrams, mocap markers included. Weigh the drone and change this AND
 # QuadParams.mass in ftqc/params.py together (tests/test_firmware_config.py checks they match).
 CONFIG_MODIFY_CF_MASS=y
-CONFIG_MODIFIED_CF_MASS=31000
+CONFIG_MODIFIED_CF_MASS=32000
+# Plain Crazyflie 2.1 with its original (legacy) propellers. The 2026.08 default is 2.1+ propellers,
+# which uses a different thrust curve. Remove these two lines on a 2.1+.
+CONFIG_CRAZYFLIE_LEGACY_PROPELLERS=y
+# CONFIG_CRAZYFLIE_21_PLUS is not set

@@ -108,7 +108,7 @@ index d4a7eb9..942453d 100644
          camera_enabled=args.camera,
          cam_width=args.cam_width,
 diff --git a/simulator_files/mujoco/launch/sitl_singleagent.sh b/simulator_files/mujoco/launch/sitl_singleagent.sh
-index ea7c5e7..2c2b5b1 100755
+index ea7c5e7..5c462cd 100755
 --- a/simulator_files/mujoco/launch/sitl_singleagent.sh
 +++ b/simulator_files/mujoco/launch/sitl_singleagent.sh
 @@ -29,6 +29,7 @@ if [ "$1" == "-h" ] || [ "$1" == "--help" ]; then
@@ -135,6 +135,15 @@ index ea7c5e7..2c2b5b1 100755
  		*) POSITIONAL+=("$1"); shift;;
  	esac
  done
+@@ -70,7 +73,7 @@ dt=${DT:=0.001}
+ 
+ SCRIPT_DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
+ src_path="$SCRIPT_DIR/../../../../.."
+-build_path=${src_path}/sitl_make/build
++build_path=${src_path}/sitl_make/${CF2_BUILD:-build}   # CF2_BUILD=build_ftc runs the flight app (code/firmware/app_ftc)
+ crazysim_dir="$SCRIPT_DIR/.."
+ 
+ echo "killing running crazyflie firmware instances"
 @@ -104,6 +107,7 @@ python3 "$crazysim_dir/crazysim.py" \
  	${GROUND_EFFECT} \
  	${FLOWDECK} \

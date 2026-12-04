@@ -245,7 +245,8 @@ def main() -> None:
 
     fault = "nofault" if args.no_fault else f"fault_m{args.fault_motor}"
     where = "crazysim" if args.uri.startswith("udp://") else "real"
-    path = RESULTS / f"{where}_{args.controller}_{args.model}_{'hover_' if args.hover else ''}{fault}.csv"
+    hover_tag = f"hover{args.hover_height:g}m_" if args.hover else ""
+    path = RESULTS / f"{where}_{args.controller}_{args.model}_{hover_tag}{fault}_{time.strftime('%H%M%S')}.csv"
     log.save(path)
     summary(log, outcome)
     print(f"log saved in {path}")

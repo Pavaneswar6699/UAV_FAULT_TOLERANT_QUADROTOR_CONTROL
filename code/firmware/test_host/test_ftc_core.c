@@ -43,8 +43,9 @@ int main(void) {
 
   /* closed-loop step at hover gives about weight/4 per motor */
   ftcState_t s;
-  const ftcGains_t g = {.kpXY = 4, .kdXY = 3, .kpZ = 6, .kdZ = 4, .tiltMax = 0.436f, .kAtt = 8, .kYaw = 2,
-                        .kRate = 25, .lpfHz = 30, .dt = 0.002f, .leadTime = 0.035f};
+  const ftcGains_t g = {.kpXY = 4, .kdXY = 3, .kpZ = 6, .kdZ = 4, .tiltMax = 0.436f, .kAtt = 4, .kYaw = 2,
+                        .kRate = 20, .lpfHz = 30, .dt = 0.002f, .leadTime = 0.05f,
+                        .leadScale = 0.35f, .kAttFault = 3, .kRateFault = 15, .leadGainMax = 1};
   ftcInit(&s, &p, &g);
   ftcMeas_t m = {.pos = {0, 0, 0.6f}, .vel = {0, 0, 0}, .R = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, .gyro = {0, 0, 0}};
   const ftcSetpoint_t sp = {.pos = {0, 0, 0.6f}, .vel = {0, 0, 0}, .acc = {0, 0, 0}, .yaw = 0};

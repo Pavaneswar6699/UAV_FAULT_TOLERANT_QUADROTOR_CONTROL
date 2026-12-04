@@ -159,7 +159,9 @@ void ftcStep(ftcState_t *s, const ftcMeas_t *m, const ftcSetpoint_t *sp, float f
   float eb[3];
   for (int i = 0; i < 3; i++) eb[i] = m->R[0][i] * c[0] + m->R[1][i] * c[1] + m->R[2][i] * c[2];
   const float yaw = atan2f(m->R[1][0], m->R[0][0]);
-  const float wDes[3] = {g->kAtt * eb[0], g->kAtt * eb[1], faulted ? 0.0f : g->kYaw * wrapPi(sp->yaw - yaw)};
+  const float kAtt = faulted ? g->kAttFault : g->kAtt;
+  const float kRate = faulted ? g->kRateFault : g->kRate;
+  const float wDes[3] = {kAtt * eb[0], kAtt * eb[1], faulted ? 0.0f : g->kYaw * wrapPi(sp->yaw - yaw)};
 
   /* 3. INDI rate loop on the filtered gyro and filtered actuator torque estimate */
   float wf[3], dw[3] = {0.0f, 0.0f, 0.0f}, tauEst[3], tauF[3];
@@ -176,13 +178,17 @@ void ftcStep(ftcState_t *s, const ftcMeas_t *m, const ftcSetpoint_t *sp, float f
   tauEst[2] = p->kTorque * (-fe[0] + fe[1] - fe[2] + fe[3]);
   biquadApply(&s->tauLpf, tauEst, tauF);
   float tau[3];
-  for (int i = 0; i < 3; i++) tau[i] = tauF[i] + p->J[i] * (g->kRate * (wDes[i] - wf[i]) - dw[i]);
+  for (int i = 0; i < 3; i++) tau[i] = tauF[i] + p->J[i] * (kRate * (wDes[i] - wf[i]) - dw[i]);
 
   if (faulted) {
-    tau[2] = 0.0f;  /* no yaw torque wanted; the mixer drops yaw */
-    /* spin compensation: pre-rotate roll/pitch torque by the turn during the motor lag */
-    const float psi = -m->gyro[2] * g->leadTime;
-    const float cs = cosf(psi), sn = sinf(psi);
+    /* no heading hold after the fault, but damp the yaw rate (wDes[2] = 0): an airframe yaw bias would
+     * otherwise spin it up even when the motors have room. The mixer gives yaw up first if they don't. */
+    tau[2] *= g->yawDamp;
+    /* spin compensation: pre-rotate roll/pitch torque by the motors' phase lag at the spin rate */
+    const float lag = m->gyro[2] * (g->leadScale * p->tauMotor + g->leadTime);
+    const float boost = fminf(sqrtf(1.0f + lag * lag), fmaxf(g->leadGainMax, 1.0f));
+    const float psi = -atanf(lag);
+    const float cs = boost * cosf(psi), sn = boost * sinf(psi);
     const float t0 = cs * tau[0] - sn * tau[1];
     const float t1 = sn * tau[0] + cs * tau[1];
     tau[0] = t0;
