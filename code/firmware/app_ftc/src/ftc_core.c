@@ -181,7 +181,9 @@ void ftcStep(ftcState_t *s, const ftcMeas_t *m, const ftcSetpoint_t *sp, float f
   for (int i = 0; i < 3; i++) tau[i] = tauF[i] + p->J[i] * (kRate * (wDes[i] - wf[i]) - dw[i]);
 
   if (faulted) {
-    tau[2] = 0.0f;  /* no yaw torque wanted; the mixer drops yaw */
+    /* no heading hold after the fault, but damp the yaw rate (wDes[2] = 0): an airframe yaw bias would
+     * otherwise spin it up even when the motors have room. The mixer gives yaw up first if they don't. */
+    tau[2] *= g->yawDamp;
     /* spin compensation: pre-rotate roll/pitch torque by the motors' phase lag at the spin rate */
     const float lag = m->gyro[2] * (g->leadScale * p->tauMotor + g->leadTime);
     const float boost = fminf(sqrtf(1.0f + lag * lag), fmaxf(g->leadGainMax, 1.0f));

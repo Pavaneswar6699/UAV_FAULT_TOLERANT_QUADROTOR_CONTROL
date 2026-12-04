@@ -54,7 +54,7 @@ static ftcState_t ftc;
 static ftcGains_t gains = {
   .kpXY = 4.0f, .kdXY = 3.0f, .kpZ = 6.0f, .kdZ = 4.0f, .tiltMax = 0.436f,
   .kAtt = 4.0f, .kYaw = 2.0f, .kRate = 20.0f, .lpfHz = 30.0f, .dt = 0.002f, .leadTime = 0.05f,
-  .leadScale = 0.35f, .leadGainMax = 1.0f, .kAttFault = 3.0f, .kRateFault = 15.0f,
+  .leadScale = 0.35f, .leadGainMax = 1.0f, .yawDamp = 1.0f, .kAttFault = 3.0f, .kRateFault = 15.0f,
 };
 static ftcPlant_t plant = {
   .mass = CF_MASS, .arm = ARM_LENGTH, .fMax = THRUST_MAX, .kTorque = THRUST2TORQUE,
@@ -166,6 +166,7 @@ PARAM_ADD(PARAM_FLOAT, kRateFault, &gains.kRateFault)
 PARAM_ADD(PARAM_FLOAT, leadTime, &gains.leadTime)
 PARAM_ADD(PARAM_FLOAT, leadScale, &gains.leadScale)
 PARAM_ADD(PARAM_FLOAT, leadGainMax, &gains.leadGainMax)
+PARAM_ADD(PARAM_FLOAT, yawDamp, &gains.yawDamp)
 PARAM_ADD(PARAM_FLOAT, mass, &plant.mass)
 PARAM_ADD(PARAM_FLOAT, armLen, &plant.arm)
 PARAM_ADD(PARAM_FLOAT, kTorque, &plant.kTorque)

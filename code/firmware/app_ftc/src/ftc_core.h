@@ -16,6 +16,7 @@ typedef struct {
   float kAtt, kYaw, kRate, lpfHz, dt, leadTime, leadScale;  /* spin lag = leadScale * tauMotor + leadTime */
   float kAttFault, kRateFault;  /* gentler attitude/rate gains once the fault is reported */
   float leadGainMax;   /* cap on the spin-compensation torque boost hypot(1, r * lag); 1 = phase only */
+  float yawDamp;       /* after the fault: 1 = keep damping the yaw rate where the motors allow, 0 = yaw free */
 } ftcGains_t;
 
 typedef struct {

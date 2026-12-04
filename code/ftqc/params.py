@@ -46,4 +46,5 @@ class Gains:
     lpf_hz: float = 30.0          # 2nd-order filter on gyro and on the actuator estimate
     lead_time: float = 0.05       # s, spin compensation: lag = lead_scale * tau_motor + lead_time
     lead_scale: float = 0.35      # (tuned for tau_motor 0.03-0.145 s, CrazySim + Python model, 2026-11-29)
+    yaw_damp: float = 1.0         # after the fault: 1 = damp the yaw rate where the motors allow, 0 = yaw free
     dt: float = 0.002             # 500 Hz, the firmware ATTITUDE_RATE

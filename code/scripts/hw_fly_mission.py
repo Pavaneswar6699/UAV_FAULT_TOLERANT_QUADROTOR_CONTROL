@@ -173,6 +173,9 @@ def main():
     ap.add_argument("--no-inject", action="store_true", help="do not emulate the limit (evaluator does)")
     ap.add_argument("--fault-rpm", type=float, default=0.5,
                     help="RPM left on the weak motor (brief: 0.5); thrust left = rpm^2, told to the controller")
+    ap.add_argument("--fault-ramp", type=float, default=0.0,
+                    help="lower the weak motor from 100%% to --fault-rpm over this many seconds while holding "
+                         "position (0 = all at once) [s]")
     ap.add_argument("--inj-cap", type=float, default=None,
                     help="thrust fraction for the emulated limit if the bench calibration differs (default rpm^2)")
     ap.add_argument("--notify-delay", type=float, default=0.0)
@@ -180,6 +183,8 @@ def main():
     ap.add_argument("--fault-settle", type=float, default=2.0,
                     help="hold after the fault before the health check (continue or land) [s]")
     ap.add_argument("--fault-land-speed", type=float, default=0.15, help="descent speed after the fault [m/s]")
+    ap.add_argument("--max-drift", type=float, default=0.45,
+                    help="while continuing after the fault: land if this far off the route [m]")
     ap.add_argument("--mass", type=float, default=None, help="flying mass [kg] (default: QuadParams, or the model)")
     ap.add_argument("--set", action="append", default=[], metavar="GROUP.NAME=VALUE",
                     help="set any firmware parameter before take-off, e.g. --set ftc.kRate=18 (repeatable)")
@@ -202,6 +207,9 @@ def main():
     use_fault = not args.no_fault and (args.controller == "ftc" or args.sim)
     if not args.no_fault and not use_fault:
         print("note: the stock controller can only be faulted in CrazySim; flying without the fault")
+    ramp = args.fault_ramp if args.controller == "ftc" and not args.no_inject else 0.0
+    if args.fault_ramp and not ramp:
+        print("note: --fault-ramp needs our controller and our own fault injection; applying the fault at once")
 
     p = QuadParams(mass=mass)
     cfg = MPCConfig()
@@ -256,8 +264,10 @@ def main():
             with lock:
                 start = np.array([state.get("stateEstimate.x", 0.0), state.get("stateEstimate.y", 0.0), 0.0])
             waypoints, stop = path_waypoints(args.path, start, args.alt)
-            mission = Mission(start, takeoff_alt=args.alt, settle=args.fault_settle,
+            # with a ramp the drone holds position while the limit comes down, then settles as usual
+            mission = Mission(start, takeoff_alt=args.alt, settle=args.fault_settle + ramp,
                               fault_land_speed=args.fault_land_speed, waypoints=waypoints, waypoint_hold=stop)
+            mission.max_drift = args.max_drift
 
             arming = cf.supervisor if hasattr(cf, "supervisor") else cf.platform   # newer cflib: supervisor
             arming.send_arming_request(True)
@@ -268,7 +278,8 @@ def main():
                              "yaw", "gyro_z", "f1", "f2", "f3", "f4", "mode", "fault_injected", "fault_notified"])
             t0 = time.time()
             injected = notified = decision_shown = False
-            t_max = mission.t_end + 15.0
+            rpm_now, ramp_done, t_ramp_sent = (1.0 if ramp else args.fault_rpm), not ramp, -1.0
+            t_max = mission.t_end + 15.0 + ramp
             print(f"flying {args.controller}, {args.path} ({'CrazySim ' + args.model if args.sim else 'real drone'}): "
                   "f = fault now, q = KILL")
             while True:
@@ -297,18 +308,39 @@ def main():
                 if t_fault is not None and not injected and not args.no_inject:
                     # in flight: never block or raise on a missed confirmation (that would cut the motors)
                     if args.controller == "ftc":
+                        if ramp:                              # start the ramp from full thrust
+                            cf.param.set_value("ftc.injCap", "1.0")
+                            cf.param.set_value("ftc.faultCap", "1.0")
                         cf.param.set_value("ftc.injMotor", str(args.fault_motor))
                     else:
                         cf.param.set_value("fault.motor", str(args.fault_motor))
                     injected = True
-                    print(f"FAULT: motor {args.fault_motor} limited to {args.fault_rpm:.0%} RPM ({inj_cap:.0%} thrust) at t={t:.2f}s")
+                    if ramp:
+                        print(f"FAULT: motor {args.fault_motor} ramping from 100% to {args.fault_rpm:.0%} RPM "
+                              f"over {ramp:.1f} s at t={t:.2f}s (holding position)")
+                    else:
+                        print(f"FAULT: motor {args.fault_motor} limited to {args.fault_rpm:.0%} RPM ({inj_cap:.0%} thrust) at t={t:.2f}s")
                 if t_fault is not None and not notified and t >= t_fault + args.notify_delay:
                     if args.controller == "ftc":
                         cf.param.set_value("ftc.faultMotor", str(args.fault_motor))
                         print("controller told: dropping yaw")
                     mission.notify_fault(t, pos)
-                    lo, hi = acc_limits(p, args.fault_motor, fault_cap)
+                    lo, hi = acc_limits(p, args.fault_motor, rpm_now ** 2)
                     notified = True
+                if notified and not ramp_done and mission.decision != "land":
+                    # lower the limit step by step (RPM linear in time); the applied limit and the one the
+                    # controller and the MPC are told move together, every 0.1 s
+                    frac = min((t - t_fault) / ramp, 1.0)
+                    rpm_now = 1.0 - frac * (1.0 - args.fault_rpm)
+                    if t - t_ramp_sent >= 0.1 or frac >= 1.0:
+                        cap_now = rpm_now ** 2
+                        cf.param.set_value("ftc.injCap", f"{cap_now * inj_cap / fault_cap if fault_cap else cap_now:.4f}")
+                        cf.param.set_value("ftc.faultCap", f"{cap_now:.4f}")
+                        lo, hi = acc_limits(p, args.fault_motor, cap_now)
+                        t_ramp_sent = t
+                    if frac >= 1.0:
+                        ramp_done = True
+                        print(f"ramp done: motor {args.fault_motor} at {args.fault_rpm:.0%} RPM, t={t:.2f}s")
 
                 mission.observe(t, pos, tilt)                 # after the fault: continue or land?
                 if mission.decision and not decision_shown:
@@ -316,7 +348,12 @@ def main():
                     print(f"health check {'PASS' if h['ok'] else 'FAIL'} (height err {h['err_z']:.2f} m, "
                           f"position err {h['err_xy']:.2f} m, tilt {h['tilt']:.0f} deg): "
                           f"{'continuing the mission at reduced speed' if h['ok'] else 'landing where it is'}")
+                    if not ramp_done:
+                        print(f"    (stopped the ramp at {rpm_now:.0%} RPM: it could not hold height below that)")
                     decision_shown = True
+                if mission.drift_abort and decision_shown != "drift":
+                    print(f"drifted more than {mission.max_drift:.2f} m off the route: landing where it is")
+                    decision_shown = "drift"
                 ref, phase = mission.ref_traj(t, cfg.horizon, cfg.dt)
                 if args.controller == "ftc":
                     # MPC plan within the (post-fault) limits: next state + acceleration feed-forward

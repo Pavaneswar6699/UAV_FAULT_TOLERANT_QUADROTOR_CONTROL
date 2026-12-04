@@ -40,7 +40,7 @@ class Plant(ctypes.Structure):
 class GainsC(ctypes.Structure):
     _fields_ = floats(("kpXY", 1), ("kdXY", 1), ("kpZ", 1), ("kdZ", 1), ("tiltMax", 1), ("kAtt", 1), ("kYaw", 1),
                       ("kRate", 1), ("lpfHz", 1), ("dt", 1), ("leadTime", 1), ("leadScale", 1), ("kAttFault", 1),
-                      ("kRateFault", 1), ("leadGainMax", 1))
+                      ("kRateFault", 1), ("leadGainMax", 1), ("yawDamp", 1))
 
 
 class Meas(ctypes.Structure):
@@ -83,7 +83,7 @@ class TestCMatchesPython(unittest.TestCase):
         py = FTController(p, g, "ftc")
         plant = Plant(p.mass, p.arm, p.f_max, p.k_torque, arr(ctypes.c_float * 3, np.diag(p.inertia)), p.tau_motor)
         gains = GainsC(g.kp_xy, g.kd_xy, g.kp_z, g.kd_z, g.tilt_max, g.k_att, g.k_yaw, g.k_rate, g.lpf_hz, g.dt,
-                       g.lead_time, g.lead_scale, g.k_att_fault, g.k_rate_fault, 1.0)
+                       g.lead_time, g.lead_scale, g.k_att_fault, g.k_rate_fault, 1.0, g.yaw_damp)
         c = self.lib.shim_new(ctypes.byref(plant), ctypes.byref(gains))
         sim = QuadSim(p, pos=[0.0, 0.0, 0.6], dt=g.dt, seed=1)
         worst, f_py = 0.0, sim.f.copy()

@@ -92,7 +92,7 @@ class FTController:
         else:
             tau = J * (g.k_rate * (w_des - gyro)) + np.cross(gyro, J * gyro)
         if faulted:
-            tau[2] = 0.0                            # no yaw torque wanted; the mixer drops yaw
+            tau[2] *= g.yaw_damp                    # damp the yaw rate (no heading); the mixer drops it if it must
             # Spin compensation: in the spinning body frame the wanted roll/pitch torque rotates at the
             # spin rate r, and the motors deliver it late. Pre-rotate it by atan(r * lag) so it lands
             # where it is needed. lag = lead_scale * tau_motor + lead_time was tuned in CrazySim and the
